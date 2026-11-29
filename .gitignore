@@ -1,0 +1,6 @@
+node_modules
+dist
+android
+.selftest.mjs
+*.log
+.DS_Store
