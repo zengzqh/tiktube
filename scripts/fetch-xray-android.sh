@@ -5,7 +5,11 @@ XRAY_VERSION="${XRAY_VERSION:-v26.11.9}"
 DEST="android/app/src/main/jniLibs"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-curl --fail --location --retry 3 --max-time 60 \
+AUTH=()
+if [ -n "${GH_TOKEN:-}" ]; then
+  AUTH=(-H "Authorization: Bearer $GH_TOKEN")
+fi
+curl --fail-with-body --location --retry 3 --max-time 60 "${AUTH[@]}" \
   "https://api.github.com/repos/XTLS/Xray-core/releases/tags/$XRAY_VERSION" -o "$TMP/release.json"
 
 for abi in arm64-v8a x86_64; do
