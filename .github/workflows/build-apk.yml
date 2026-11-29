@@ -3,6 +3,14 @@ name: Build Android APK
 on:
   push:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish downloadable APK files as a GitHub prerelease
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -58,3 +66,20 @@ jobs:
           name: LiteView-release-lite-apk
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+
+      - name: Publish installable APK downloads
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          mkdir -p apk-release
+          cp android/app/build/outputs/apk/debug/app-debug.apk apk-release/LiteView-proxy-debug.apk
+          cp android/app/build/outputs/apk/release/app-release.apk apk-release/LiteView-proxy.apk
+          cd apk-release
+          sha256sum *.apk > SHA256SUMS.txt
+          gh release create "apk-${GITHUB_RUN_ID}" ./*.apk SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "LiteView VLESS APK (test build)" \
+            --notes "Built from $GITHUB_SHA. Includes Xray and VLESS subscription support. Android 8.0+; arm64-v8a / x86_64. Debug signing only; not an official production-signed release. Supply your own working proxy subscription."
+
