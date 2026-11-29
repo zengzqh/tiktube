@@ -36,7 +36,11 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon 2>&1 | tee /tmp/android-build.log || {
+            python3 -c 'import pathlib; text=pathlib.Path("/tmp/android-build.log").read_text()[-14000:]; print("::error::" + text.replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D"))'
+            exit 1
+          }
 
       - name: Build lite release APK (压缩版，体积更小)
         working-directory: android
