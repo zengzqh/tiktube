@@ -15,7 +15,11 @@ const { download, assetName, XRAY_VERSION } = require("./proxy");
   fs.mkdirSync(dir, { recursive: true });
   const zip = path.join(root, "resources", "xray.zip");
   const name = `${assetName()}.zip`;
-  const metadata = await fetch(`https://api.github.com/repos/XTLS/Xray-core/releases/tags/${XRAY_VERSION}`);
+  const headers = { "User-Agent": "LiteView-build" };
+  if (process.env.GH_TOKEN) headers.Authorization = `Bearer ${process.env.GH_TOKEN}`;
+  const metadata = await fetch(`https://api.github.com/repos/XTLS/Xray-core/releases/tags/${XRAY_VERSION}`, {
+    headers, signal: AbortSignal.timeout(60000),
+  });
   if (!metadata.ok) throw new Error(`获取内核版本失败：HTTP ${metadata.status}`);
   const release = await metadata.json();
   const asset = release.assets.find(item => item.name === name);

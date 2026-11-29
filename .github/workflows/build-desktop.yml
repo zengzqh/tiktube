@@ -3,13 +3,26 @@ name: Build PC (Desktop) App
 on:
   push:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to build
+        type: choice
+        options: [all, windows]
+        default: all
+      publish_release:
+        description: Publish a downloadable Windows EXE prerelease
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
 
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.platform == 'windows' && '["windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: false
@@ -36,7 +49,15 @@ jobs:
 
       - name: Build desktop app (per OS)
         working-directory: desktop
-        run: npm run dist -- --publish never
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run dist -- --publish never 2>&1 | tee desktop-build.log || {
+            node -e 'const fs=require("fs"); const text=fs.readFileSync("desktop-build.log","utf8").slice(-3500); console.log("::error::"+text.replaceAll("%","%25").replaceAll("\r","%0D").replaceAll("\n","%0A"));'
+            exit 1
+          }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -48,3 +69,18 @@ jobs:
             desktop/release/*.zip
             desktop/release/*.AppImage
           if-no-files-found: error
+
+      - name: Publish Windows EXE download
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release && runner.os == 'Windows' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          mkdir -p exe-release
+          cp desktop/release/*-win-x64.exe exe-release/LiteView-windows-x64.exe
+          cd exe-release
+          sha256sum *.exe > SHA256SUMS.txt
+          gh release create "windows-${GITHUB_RUN_ID}" ./*.exe SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "LiteView Windows x64 (test build)" \
+            --notes "Built from $GITHUB_SHA. Windows x64 portable EXE with bundled Xray and VLESS subscription support. Not code signed. Supply your own working proxy subscription."
