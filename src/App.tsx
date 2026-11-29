@@ -9,6 +9,7 @@ import { YouTubeApp } from "./yt/YouTubeApp";
 import { TikTokApp } from "./tt/TikTokApp";
 import { catById } from "./lib/cats";
 import { isNative } from "./lib/http";
+import { autoStart, proxySupported } from "./lib/proxy";
 
 type Mode = "launcher" | "yt" | "tt";
 
@@ -135,7 +136,7 @@ function Launcher({ onOpen }: { onOpen: (m: "yt" | "tt") => void }) {
           内容实时来自 YouTube / TikTok 电脑网页版 · 本机仅存几 KB 偏好
           <br />
           点赞、关注、订阅均只保存在本机
-          {!isNative && (
+          {!isNative && !proxySupported() && (
             <div className="mt-3">
               <a href="./LiteView-source.zip" download className="inline-block rounded-full bg-white/10 px-4 py-2 text-xs text-white/80">
                 ⬇ 下载 APK 源码包（用于 GitHub 打包）
@@ -163,6 +164,10 @@ export default function App() {
     applyRegion(p.region);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.region]);
+
+  useEffect(() => {
+    autoStart();
+  }, []);
 
   return (
     <div className="relative mx-auto h-full w-full max-w-[1100px] overflow-hidden bg-[#0f0f0f] text-white">

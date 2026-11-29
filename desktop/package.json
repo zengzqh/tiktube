@@ -1,0 +1,66 @@
+{
+  "name": "liteview-desktop",
+  "version": "1.0.0",
+  "description": "轻看 LiteView 电脑版（内置 VLESS/VMess/Trojan/SS 代理）",
+  "main": "main.js",
+  "author": "LiteView",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder",
+    "prepare:app": "node prepare.cjs",
+    "predist": "npm run prepare:app",
+    "test": "node --test test/*.cjs"
+  },
+  "dependencies": {
+    "https-proxy-agent": "^7.0.5"
+  },
+  "devDependencies": {
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0",
+    "extract-zip": "^2.0.1"
+  },
+  "build": {
+    "appId": "com.liteview.desktop",
+    "productName": "轻看LiteView",
+    "files": [
+      "dist/**/*",
+      "main.js",
+      "preload.js",
+      "proxy.js",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": [
+        "portable"
+      ],
+      "artifactName": "LiteView-${version}-win-${arch}.${ext}"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.entertainment",
+      "artifactName": "LiteView-${version}-mac-${arch}.${ext}"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Network",
+      "artifactName": "LiteView-${version}-linux-${arch}.${ext}"
+    },
+    "publish": null,
+    "extraResources": [
+      {
+        "from": "resources/xray",
+        "to": "xray"
+      }
+    ]
+  }
+}

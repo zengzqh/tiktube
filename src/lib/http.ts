@@ -1,4 +1,5 @@
 import { Capacitor, CapacitorHttp } from "@capacitor/core";
+import { autoStart, isProxyActive, proxySupported, platformHttpGet, platformHttpPost } from "./proxy";
 
 /**
  * 网络层：
@@ -78,13 +79,21 @@ export function clearMemoryCache() {
 }
 
 export async function getText(url: string): Promise<string> {
+  await autoStart();
   const hit = mem.get(url);
   if (hit && Date.now() - hit.t < TTL) return hit.v;
   let text: string;
   if (isNative) {
-    const res = await CapacitorHttp.get({ url, headers: nativeHeaders(), responseType: "text" });
-    if (res.status >= 400) throw new Error("HTTP " + res.status);
-    text = asText(res.data);
+    if (isProxyActive() && proxySupported()) {
+      text = await platformHttpGet(url, nativeHeaders());
+    } else {
+      const res = await CapacitorHttp.get({ url, headers: nativeHeaders(), responseType: "text" });
+      if (res.status >= 400) throw new Error("HTTP " + res.status);
+      text = asText(res.data);
+    }
+  } else if (proxySupported()) {
+    // 电脑版（Electron）：通过主进程代理内核转发，避免浏览器跨域限制
+    text = await platformHttpGet(url, nativeHeaders());
   } else {
     text = await webFetch(url);
   }
@@ -93,19 +102,23 @@ export async function getText(url: string): Promise<string> {
 }
 
 export async function postJson(url: string, body: unknown): Promise<any> {
+  await autoStart();
   let text: string;
+  const ytHeaders = nativeHeaders({
+    "Content-Type": "application/json",
+    Origin: "https://www.youtube.com",
+    Referer: "https://www.youtube.com/",
+  });
   if (isNative) {
-    const res = await CapacitorHttp.post({
-      url,
-      headers: nativeHeaders({
-        "Content-Type": "application/json",
-        Origin: "https://www.youtube.com",
-        Referer: "https://www.youtube.com/",
-      }),
-      data: body,
-    });
-    if (res.status >= 400) throw new Error("HTTP " + res.status);
-    text = asText(res.data);
+    if (isProxyActive() && proxySupported()) {
+      text = await platformHttpPost(url, ytHeaders, body);
+    } else {
+      const res = await CapacitorHttp.post({ url, headers: ytHeaders, data: body });
+      if (res.status >= 400) throw new Error("HTTP " + res.status);
+      text = asText(res.data);
+    }
+  } else if (proxySupported()) {
+    text = await platformHttpPost(url, ytHeaders, body);
   } else {
     text = await webFetch(url, {
       method: "POST",

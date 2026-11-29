@@ -8,12 +8,17 @@ import com.getcapacitor.BridgeActivity;
 
 /**
  * 轻看 LiteView 的 Activity（CI 构建时会覆盖 cap add android 生成的默认文件）
- * 目标：不让 WebView 在手机上堆积缓存（"不占存储"）
- *  - 禁用 HTTP 磁盘缓存
- *  - 允许自动播放（视频无需额外点击）
- *  - 切到后台 / 退出时清空缓存
+ * 目标：
+ *  - 不让 WebView 在手机上堆积缓存（"不占存储"）
+ *  - 注册内置代理插件 LiteProxy（驱动 Xray-core，使 YouTube / TikTok 可在境内访问）
+ *  - 若开启了"自动连接"且已填订阅，启动即连上代理
  */
 public class MainActivity extends BridgeActivity {
+
+    {
+        // 实例初始化阶段把自定义插件加入 initialPlugins（早于 super.onCreate 构建 Bridge）
+        initialPlugins.add(LiteProxyPlugin.class);
+    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -50,6 +55,11 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        try {
+            ProxyCore core = ProxyCore.get(this);
+            new Thread(core::stop).start();
+        } catch (Exception ignored) {
+        }
         try {
             WebView w = getBridge().getWebView();
             w.clearCache(true);

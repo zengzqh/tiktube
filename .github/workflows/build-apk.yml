@@ -12,7 +12,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - uses: actions/setup-java@v4
         with:
@@ -22,11 +22,13 @@ jobs:
       - name: Install & build web app
         run: |
           npm ci
+          npx tsc --noEmit
           npm run build
 
       - name: Generate Android project (Capacitor)
         run: |
           npx cap add android
+          bash scripts/fetch-xray-android.sh
           bash scripts/patch-android.sh
           npx cap sync android
 
@@ -38,17 +40,17 @@ jobs:
 
       - name: Build lite release APK (压缩版，体积更小)
         working-directory: android
-        continue-on-error: true
         run: ./gradlew assembleRelease --no-daemon
 
       - uses: actions/upload-artifact@v4
         with:
           name: LiteView-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: LiteView-release-lite-apk
           path: android/app/build/outputs/apk/release/*.apk
-          if-no-files-found: ignore
+          if-no-files-found: error

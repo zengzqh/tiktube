@@ -1,6 +1,11 @@
 node_modules
 dist
 android
+desktop/dist
+desktop/release
+desktop/node_modules
 .selftest.mjs
 *.log
 .DS_Store
+
+desktop/resources

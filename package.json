@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "selftest": "node scripts/run-selftest.mjs",
-    "android:prepare": "npm run build && npx cap add android && bash scripts/patch-android.sh && npx cap sync android"
+    "android:prepare": "npm run build && npx cap add android && bash scripts/fetch-xray-android.sh && bash scripts/patch-android.sh && npx cap sync android"
   },
   "dependencies": {
     "@capacitor/core": "^6.2.4",
