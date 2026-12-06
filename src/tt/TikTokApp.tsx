@@ -137,11 +137,11 @@ export function TikTokApp() {
         {/* 首页 */}
         <div className={`absolute inset-0 ${tab === "home" ? "" : "hidden"}`}>
           {homeTab === "foryou" ? (
-            <VideoFeed videos={videos} active={tab === "home" && !covered} loading={loading} bottomInset={NAV_H + 12} onNeedMore={loadMore} onCreator={openCreator} onTag={openTag} soundOn={soundOn} setSoundOn={setSoundOn} empty={failed ? <ErrorBox onRetry={refresh} /> : null} />
+            <VideoFeed videos={videos} active={tab === "home" && !covered} loading={loading} bottomInset={24} onNeedMore={loadMore} onCreator={openCreator} onTag={openTag} soundOn={soundOn} setSoundOn={setSoundOn} empty={failed ? <ErrorBox onRetry={refresh} /> : null} />
           ) : p.ttFollows.length === 0 ? (
             <Empty icon={<User className="h-12 w-12" />} title="还没有关注任何人" desc="在推荐里点头像下的 + 即可关注创作者，这里会按最新发布排列他们的视频。" />
           ) : (
-            <VideoFeed videos={follow} active={tab === "home" && !covered} loading={followLoading} bottomInset={NAV_H + 12} onCreator={openCreator} onTag={openTag} soundOn={soundOn} setSoundOn={setSoundOn} empty={<ErrorBox onRetry={() => setHomeTab("foryou")} />} />
+            <VideoFeed videos={follow} active={tab === "home" && !covered} loading={followLoading} bottomInset={24} onCreator={openCreator} onTag={openTag} soundOn={soundOn} setSoundOn={setSoundOn} empty={<ErrorBox onRetry={() => setHomeTab("foryou")} />} />
           )}
           {/* 顶部栏 */}
           <div className="safe-top pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between px-3 pt-2">
@@ -274,7 +274,7 @@ function FeedPage({
 }) {
   return (
     <div className="relative h-full">
-      <VideoFeed videos={videos} startIndex={start} bottomInset={14} onCreator={onCreator} onTag={onTag} soundOn={soundOn} setSoundOn={setSoundOn} />
+      <VideoFeed videos={videos} startIndex={start} bottomInset={24} onCreator={onCreator} onTag={onTag} soundOn={soundOn} setSoundOn={setSoundOn} />
       <div className="safe-top pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-2 px-2 pt-2">
         <button onClick={goBack} className="pointer-events-auto rounded-full bg-black/30 p-2 backdrop-blur">
           <ChevronLeft className="h-5 w-5" />

@@ -46,10 +46,12 @@ export interface Prefs {
   ttFollows: Follow[];
   ttHidden: string[];
   ttSearchHistory: string[];
+  ttSpeed: number;
+  ttCustomSpeeds: number[];
 }
 
 const KEY = "liteview.prefs.v1";
-const CAPS = { ytLikes: 120, ytSaved: 120, ytHistory: 40, ytSubs: 60, ytDislikes: 100, ttLikes: 80, ttFavs: 80, ttFollows: 60, ttHidden: 150, ttSearchHistory: 20 };
+const CAPS = { ytLikes: 120, ytSaved: 120, ytHistory: 40, ytSubs: 60, ytDislikes: 100, ttLikes: 80, ttFavs: 80, ttFollows: 60, ttHidden: 150, ttSearchHistory: 20, ttCustomSpeeds: 8 };
 
 const defaults: Prefs = {
   onboarded: false,
@@ -67,6 +69,8 @@ const defaults: Prefs = {
   ttFollows: [],
   ttHidden: [],
   ttSearchHistory: [],
+  ttSpeed: 1,
+  ttCustomSpeeds: [],
 };
 
 function load(): Prefs {
@@ -150,6 +154,36 @@ export function removeTTSearchHistory(q: string) {
 
 export function clearTTSearchHistory() {
   setPrefs({ ttSearchHistory: [] });
+}
+
+export const TT_PRESET_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3] as const;
+
+export function clampTTSpeed(raw: number): number {
+  if (!Number.isFinite(raw)) return 1;
+  const clamped = Math.max(0.25, Math.min(4, raw));
+  return Math.round(clamped * 100) / 100;
+}
+
+export function setTTSpeed(rate: number) {
+  setPrefs({ ttSpeed: clampTTSpeed(rate) });
+}
+
+export function saveTTCustomSpeed(rate: number) {
+  const r = clampTTSpeed(rate);
+  const isPreset = (TT_PRESET_SPEEDS as readonly number[]).some((x) => Math.abs(x - r) < 0.005);
+  setPrefs((p) => {
+    const existing = (p.ttCustomSpeeds || []).filter((x) => Math.abs(x - r) >= 0.005);
+    const next = isPreset ? existing : [r, ...existing].slice(0, CAPS.ttCustomSpeeds);
+    return { ttSpeed: r, ttCustomSpeeds: next };
+  });
+}
+
+export function removeTTCustomSpeed(rate: number) {
+  setPrefs((p) => {
+    const next = (p.ttCustomSpeeds || []).filter((x) => Math.abs(x - rate) >= 0.005);
+    const cur = Math.abs((p.ttSpeed || 1) - rate) < 0.005 ? 1 : p.ttSpeed || 1;
+    return { ttCustomSpeeds: next, ttSpeed: cur };
+  });
 }
 
 /** 用户的互动会悄悄调整兴趣权重（"记住喜欢类型"） */

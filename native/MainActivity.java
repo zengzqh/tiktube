@@ -133,15 +133,17 @@ public class MainActivity extends BridgeActivity {
         final String contentType;
         final String contentLength;
         final String contentRange;
+        final String finalUrl;
 
         UpstreamMedia(HttpURLConnection conn, InputStream stream, int status,
-                      String contentType, String contentLength, String contentRange) {
+                      String contentType, String contentLength, String contentRange, String finalUrl) {
             this.conn = conn;
             this.stream = stream;
             this.status = status;
             this.contentType = contentType;
             this.contentLength = contentLength;
             this.contentRange = contentRange;
+            this.finalUrl = finalUrl;
         }
 
         void closeQuietly() {
@@ -404,7 +406,8 @@ public class MainActivity extends BridgeActivity {
             Uri uri = Uri.parse("http://127.0.0.1" + targetPath);
             String vid = uri.getQueryParameter("vid");
             String author = uri.getQueryParameter("author");
-            boolean forceRefresh = "1".equals(uri.getQueryParameter("r"));
+            boolean isMidSeek = clientRange != null && !clientRange.isEmpty() && !clientRange.startsWith("bytes=0-");
+            boolean forceRefresh = !isMidSeek && "1".equals(uri.getQueryParameter("r"));
             List<String> queryUrls = uri.getQueryParameters("u");
 
             if (forceRefresh && vid != null) {
@@ -468,6 +471,19 @@ public class MainActivity extends BridgeActivity {
                 clientOut.write(err.getBytes(StandardCharsets.ISO_8859_1));
                 clientOut.flush();
                 return;
+            }
+
+            // 将最终命中可用的 CDN 边缘直链置顶缓存，使后续进度条拖拽跳转(Range) 0 重定向毫秒级响应
+            if (isValidVideoId(vid) && upstream.finalUrl != null && !upstream.finalUrl.isEmpty()) {
+                ResolvedStream prev = resolvedStreams.get(vid);
+                Set<String> pinned = new LinkedHashSet<>();
+                pinned.add(upstream.finalUrl);
+                if (prev != null) pinned.addAll(prev.urls);
+                pinned.addAll(candidateSet);
+                if (resolvedStreams.size() >= 60 && prev == null) {
+                    resolvedStreams.clear();
+                }
+                resolvedStreams.put(vid, new ResolvedStream(new ArrayList<>(pinned), prev != null ? prev.itemJson : ""));
             }
 
             String statusLine = upstream.status == 206
@@ -577,7 +593,7 @@ public class MainActivity extends BridgeActivity {
                 String contentLen = conn.getHeaderField("Content-Length");
                 String contentRange = conn.getHeaderField("Content-Range");
                 InputStream in = conn.getInputStream();
-                return new UpstreamMedia(conn, in, code, finalType, contentLen, contentRange);
+                return new UpstreamMedia(conn, in, code, finalType, contentLen, contentRange, current);
             } catch (Exception e) {
                 if (conn != null) {
                     try {
