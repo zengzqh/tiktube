@@ -84,13 +84,15 @@ jobs:
             LITE_BLOB=$(python3 -c 'import base64,json,pathlib; print(json.dumps({"encoding":"base64","content":base64.b64encode(pathlib.Path("LiteView-release-lite.apk").read_bytes()).decode()}))' | gh api "repos/${GITHUB_REPOSITORY}/git/blobs" -X POST --input - --jq '.sha')
           fi
           DBG_BLOB=$(python3 -c 'import base64,json,pathlib; print(json.dumps({"encoding":"base64","content":base64.b64encode(pathlib.Path("LiteView-debug.apk").read_bytes()).decode()}))' | gh api "repos/${GITHUB_REPOSITORY}/git/blobs" -X POST --input - --jq '.sha')
-          SUMS=$(cat SHA256SUMS.txt)
+          {
+            echo "分支: \`${GITHUB_REF_NAME}\` | 提交: \`${GITHUB_SHA}\` | 包名: \`com.liteview.app\`（Debug 签名不变，可直接覆盖安装）"
+            echo "lite_blob: \`${LITE_BLOB}\`"
+            echo "debug_blob: \`${DBG_BLOB}\`"
+            echo '```'
+            cat SHA256SUMS.txt
+            echo '```'
+          } > NOTES.md
           gh release create "apk-${GITHUB_RUN_ID}" ./*.apk SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "轻看 LiteView APK (${GITHUB_RUN_NUMBER})" \
-            --notes "分支: \`${GITHUB_REF_NAME}\` | 提交: \`${GITHUB_SHA}\` | 包名: \`com.liteview.app\`（Debug 签名不变，可直接覆盖安装）
-lite_blob: \`${LITE_BLOB}\`
-debug_blob: \`${DBG_BLOB}\`
-\`\`\`
-${SUMS}
-\`\`\`"
+            --notes-file NOTES.md
