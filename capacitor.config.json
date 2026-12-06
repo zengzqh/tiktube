@@ -1,0 +1,12 @@
+{
+  "appId": "com.liteview.app",
+  "appName": "轻看",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false
+  }
+}

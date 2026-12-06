@@ -1,0 +1,85 @@
+name: Build Android APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install & build web app
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build
+
+      - name: Generate Android project (Capacitor)
+        run: |
+          npx cap add android
+          bash scripts/patch-android.sh
+          npx cap sync android
+
+      - name: Build debug APK (最稳妥，可直接安装)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon 2>&1 | tee /tmp/android-debug.log || {
+            python3 -c 'import pathlib; text=pathlib.Path("/tmp/android-debug.log").read_text()[-3500:]; print("::error::" + text.replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D"))'
+            exit 1
+          }
+
+      - name: Build lite release APK (压缩版，体积更小)
+        working-directory: android
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          ./gradlew assembleRelease --no-daemon 2>&1 | tee /tmp/android-release.log || {
+            python3 -c 'import pathlib; text=pathlib.Path("/tmp/android-release.log").read_text()[-3500:]; print("::warning::" + text.replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D"))'
+            exit 1
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiteView-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: LiteView-release-lite-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: ignore
+
+      - name: Publish direct APK download release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          mkdir -p apk-release
+          cp android/app/build/outputs/apk/debug/*.apk apk-release/LiteView-debug.apk
+          REL_APK=$(ls android/app/build/outputs/apk/release/*.apk 2>/dev/null | head -n 1 || true)
+          if [ -n "$REL_APK" ]; then
+            cp "$REL_APK" apk-release/LiteView-release-lite.apk
+          fi
+          cd apk-release
+          sha256sum *.apk > SHA256SUMS.txt
+          gh release create "apk-${GITHUB_RUN_ID}" ./*.apk SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "轻看 LiteView APK (${GITHUB_RUN_NUMBER})" \
+            --notes "分支: \`${GITHUB_REF_NAME}\` | 提交: \`${GITHUB_SHA}\` | 包名: \`com.liteview.app\`（Debug 签名不变，可直接覆盖安装）"
