@@ -1,11 +1,13 @@
 import {
   DESKTOP_UA,
   getJson,
+  getNativeStreamPort,
   getText,
   hasNativeTTBridge,
   isNative,
   lang,
   nativeTTBridgeFetchJson,
+  nativeTTBridgeResolveVideo,
   nativeTTBridgeSearch,
   onClearMemoryCache,
   requestRaw,
@@ -33,7 +35,8 @@ export interface TTVideo {
   desc: string;
   cover?: string;
   play?: string;
-  /** true 表示来自 embed CDN，无需 Cookie 即可直接 <video> 秒播 */
+  /** 按 H.264 优先与高码率排序的电脑网页版候选视频流列表 */
+  playCandidates?: string[];
   directPlay?: boolean;
   plays?: number;
   likes?: number;
@@ -510,6 +513,65 @@ async function ttApiGet(
   return raceFirstSuccess(racers);
 }
 
+function allUrlsOf(v: any): string[] {
+  if (!v) return [];
+  if (typeof v === "string") return v.startsWith("http") ? [v] : [];
+  const arr = Array.isArray(v)
+    ? v
+    : v.UrlList || v.urlList || v.url_list || v.urls;
+  if (!Array.isArray(arr)) return [];
+  return arr.filter((x: any) => typeof x === "string" && x.startsWith("http"));
+}
+
+/**
+ * 从 TikTok 电脑网页版 itemStruct.video 提取全部候选播放流：
+ *  1) 优先 H.264 编码（避免 Android 硬解不支持 h265_hvc1/bytevc1 报错），同编码按高码率优先
+ *  2) 优先排 /aweme/v1/play/ 官方重定向流端点，再排 v16/v19/tiktokcdn 边缘节点
+ */
+export function collectPlayCandidates(vid: any, it?: any): string[] {
+  const h264Urls: string[] = [];
+  const otherGearUrls: string[] = [];
+  const bitrates = Array.isArray(vid?.bitrateInfo)
+    ? [...vid.bitrateInfo]
+    : Array.isArray(vid?.bit_rate)
+      ? [...vid.bit_rate]
+      : [];
+
+  bitrates.sort((a: any, b: any) => (Number(b?.Bitrate ?? b?.bit_rate) || 0) - (Number(a?.Bitrate ?? a?.bit_rate) || 0));
+  for (const gear of bitrates) {
+    const codec = String(gear?.CodecType ?? gear?.codec_type ?? "").toLowerCase();
+    const list = allUrlsOf(gear?.PlayAddr ?? gear?.play_addr);
+    if (!list.length) continue;
+    if (codec.includes("h264") || codec.includes("avc")) {
+      h264Urls.push(...list);
+    } else {
+      otherGearUrls.push(...list);
+    }
+  }
+
+  const rawOrdered: string[] = [
+    ...h264Urls,
+    ...allUrlsOf(vid?.playAddr),
+    ...allUrlsOf(vid?.PlayAddrStruct),
+    ...allUrlsOf(vid?.play_addr),
+    ...allUrlsOf(vid?.downloadAddr),
+    ...allUrlsOf(vid?.download_addr),
+    ...allUrlsOf(it?.playAddr),
+    ...allUrlsOf(it?.video?.urls),
+    ...otherGearUrls,
+  ];
+
+  const isPlayRedirect = (u: string) => u.includes("tiktok.com/aweme/v1/play/");
+  const dedup = new Set<string>();
+  for (const u of rawOrdered) {
+    if (isPlayRedirect(u)) dedup.add(u);
+  }
+  for (const u of rawOrdered) {
+    if (!isPlayRedirect(u)) dedup.add(u);
+  }
+  return [...dedup].slice(0, 6);
+}
+
 // ── 通用数据映射（兼容驼峰与下划线两种网页版字段格式） ─────────────────────────
 export function mapItem(it: any, cat?: string): TTVideo | null {
   if (!it) return null;
@@ -528,14 +590,8 @@ export function mapItem(it: any, cat?: string): TTVideo | null {
     urlOf(vid.dynamic_cover) ||
     it.originCoverUrl ||
     it.coverUrl;
-  const play =
-    urlOf(vid.playAddr) ||
-    urlOf(vid.play_addr) ||
-    urlOf(vid.PlayAddrStruct) ||
-    urlOf(vid.bitrateInfo?.[0]?.PlayAddr) ||
-    urlOf(vid.downloadAddr) ||
-    it.playAddr ||
-    undefined;
+  const playCandidates = collectPlayCandidates(vid, it);
+  const play = playCandidates[0] || undefined;
   if (!cover && !play && !it.desc) return null;
 
   const v: TTVideo = {
@@ -553,7 +609,7 @@ export function mapItem(it: any, cat?: string): TTVideo | null {
     desc: it.desc || it.contents?.[0]?.desc || "",
     cover,
     play,
-    directPlay: Boolean(it.originCoverUrl || it.coverUrl),
+    playCandidates: playCandidates.length ? playCandidates : undefined,
     plays: toNum(st.playCount ?? st.play_count ?? it.playCount),
     likes: toNum(st.diggCount ?? st.digg_count),
     comments: toNum(st.commentCount ?? st.comment_count),
@@ -697,6 +753,7 @@ export async function ttCreator(uniqueId: string, cat?: string): Promise<TTCreat
         const videos: TTVideo[] = (entry.videoList || [])
           .filter((v: any) => v && v.id && !v.privateItem)
           .map((v: any) => {
+            const cands = collectPlayCandidates(v.video, v);
             const item: TTVideo = {
               id: String(v.id),
               author: v.authorUniqueId || user.id,
@@ -705,8 +762,8 @@ export async function ttCreator(uniqueId: string, cat?: string): Promise<TTCreat
               verified: user.verified,
               desc: v.desc || "",
               cover: v.originCoverUrl || v.coverUrl,
-              play: v.playAddr || undefined,
-              directPlay: Boolean(v.playAddr),
+              play: cands[0] || v.playAddr || undefined,
+              playCandidates: cands.length ? cands : v.playAddr ? [v.playAddr] : undefined,
               plays: toNum(v.playCount),
               w: toNum(v.width),
               h: toNum(v.height),
@@ -757,79 +814,220 @@ export async function ttCreator(uniqueId: string, cat?: string): Promise<TTCreat
   return job;
 }
 
-/** 通过 /embed/v2/<id> 获取免 Cookie 秒播 MP4 直链与完整互动数据（带并发去重） */
-export async function ttEmbedVideo(id: string): Promise<TTVideo | null> {
+function parseDesktopVideoHtml(html: string, vid: string): TTVideo | null {
+  for (const sid of ["__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE"]) {
+    try {
+      const d = extractScriptJson(html, sid);
+      const it =
+        d?.__DEFAULT_SCOPE__?.["webapp.video-detail"]?.itemInfo?.itemStruct ||
+        d?.ItemModule?.[vid] ||
+        (d?.ItemModule ? Object.values(d.ItemModule)[0] : null);
+      if (it) {
+        const mapped = mapItem(it);
+        if (mapped?.play) return mapped;
+      }
+    } catch {
+      /* try next */
+    }
+  }
+  return null;
+}
+
+async function fetchEmbedVideoFallback(vid: string): Promise<TTVideo | null> {
+  try {
+    const html = await getText(`${ORIGIN}/embed/v2/${vid}`, undefined, 4500);
+    const d = extractScriptJson(html, "__FRONTITY_CONNECT_STATE__");
+    const pages = d?.source?.data || {};
+    const page: any = pages[`/embed/v2/${vid}`] || Object.values(pages).find((p: any) => p?.videoData?.itemInfos);
+    const info = page?.videoData?.itemInfos;
+    if (!info) return null;
+    const author = page?.videoData?.authorInfos || {};
+    const music = page?.videoData?.musicInfos || {};
+    const cands = allUrlsOf(info.video?.urls);
+    const cover = urlOf(info.coversOrigin) || urlOf(info.covers) || urlOf(info.coversDynamic);
+    const out: TTVideo = {
+      id: String(info.id || vid),
+      author: author.uniqueId || "tiktok",
+      nick: author.nickName || author.uniqueId,
+      avatar: urlOf(author.coversMedium) || urlOf(author.covers),
+      verified: Boolean(author.verified),
+      desc: info.text || "",
+      cover,
+      play: cands[0] || undefined,
+      playCandidates: cands.length ? cands : undefined,
+      plays: toNum(info.playCount),
+      likes: toNum(info.diggCount),
+      comments: toNum(info.commentCount),
+      shares: toNum(info.shareCount),
+      duration: toNum(info.video?.videoMeta?.duration),
+      createTime: toNum(info.createTime),
+      music: music.musicName || undefined,
+      w: toNum(info.video?.videoMeta?.width),
+      h: toNum(info.video?.videoMeta?.height),
+    };
+    out.createTime = ttVideoTimestamp(out);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 免登录从 TikTok 电脑网页版（/@author/video/<id>）提取 H.264 视频流 + 同步访客 Cookie：
+ *  1) 直连电脑视频页解析 __UNIVERSAL_DATA_FOR_REHYDRATION__（自动写入 tt_chain_token / ttwid）
+ *  2) 若遇区域或挑战页，自动调用原生桌面 WebView 取流桥接（LiteTTBridge.resolveVideo）
+ *  3) 兜底回退 /embed/v2/<id>
+ */
+export async function ttDesktopVideo(author: string, id: string, force = false): Promise<TTVideo | null> {
   const vid = String(id).trim();
   if (!/^\d{8,25}$/.test(vid)) return null;
-  const hit = videoCache.get(vid);
-  if (hit && Date.now() - hit.t < 20 * 60 * 1000) return hit.v;
+  if (!force) {
+    const hit = videoCache.get(vid);
+    if (hit && Date.now() - hit.t < 10 * 60 * 1000 && hit.v.play) return hit.v;
+    const pending = videoInflight.get(vid);
+    if (pending) return pending;
+  } else {
+    videoCache.delete(vid);
+  }
 
-  const pending = videoInflight.get(vid);
-  if (pending) return pending;
+  const safeAuthor = author && author !== "tiktok" && author !== "_" ? author.replace(/^@/, "") : "i";
 
   const job = (async (): Promise<TTVideo | null> => {
-    try {
-      const html = await getText(`${ORIGIN}/embed/v2/${vid}`, undefined, 4500);
-      const d = extractScriptJson(html, "__FRONTITY_CONNECT_STATE__");
-      const pages = d?.source?.data || {};
-      const page: any = pages[`/embed/v2/${vid}`] || Object.values(pages).find((p: any) => p?.videoData?.itemInfos);
-      const info = page?.videoData?.itemInfos;
-      if (!info) return null;
-      const author = page?.videoData?.authorInfos || {};
-      const music = page?.videoData?.musicInfos || {};
-      const play = urlOf(info.video?.urls);
-      const cover = urlOf(info.coversOrigin) || urlOf(info.covers) || urlOf(info.coversDynamic);
-      const out: TTVideo = {
-        id: String(info.id || vid),
-        author: author.uniqueId || "tiktok",
-        nick: author.nickName || author.uniqueId,
-        avatar: urlOf(author.coversMedium) || urlOf(author.covers),
-        verified: Boolean(author.verified),
-        desc: info.text || "",
-        cover,
-        play,
-        directPlay: Boolean(play),
-        plays: toNum(info.playCount),
-        likes: toNum(info.diggCount),
-        comments: toNum(info.commentCount),
-        shares: toNum(info.shareCount),
-        duration: toNum(info.video?.videoMeta?.duration),
-        createTime: toNum(info.createTime),
-        music: music.musicName || undefined,
-        w: toNum(info.video?.videoMeta?.width),
-        h: toNum(info.video?.videoMeta?.height),
-      };
-      out.createTime = ttVideoTimestamp(out);
-      setBounded(videoCache, vid, { t: Date.now(), v: out }, 80);
-      return out;
-    } catch {
-      return null;
+    // 1. 电脑网页版视频详情页直连取流（同时捕获最新 tt_chain_token Cookie）
+    const authorTries = safeAuthor !== "i" ? [safeAuthor, "i"] : ["i"];
+    for (const a of authorTries) {
+      try {
+        const url = force
+          ? `${ORIGIN}/@${encodeURIComponent(a)}/video/${vid}?_r=${Date.now() % 10000}`
+          : `${ORIGIN}/@${encodeURIComponent(a)}/video/${vid}`;
+        const res = await requestRaw({
+          url,
+          method: "GET",
+          timeoutMs: 5500,
+          headers: {
+            Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            Referer: `${ORIGIN}/`,
+          },
+        });
+        if (res.status >= 200 && res.status < 400 && res.text) {
+          const parsed = parseDesktopVideoHtml(res.text, vid);
+          if (parsed?.play) {
+            setBounded(videoCache, vid, { t: Date.now(), v: parsed }, 80);
+            return parsed;
+          }
+        }
+      } catch {
+        /* try next */
+      }
     }
+
+    // 2. 原生桌面版 WebView 取流兜底（真实浏览器环境执行 webmssdk + CookieManager 同步）
+    const rawBridge = await nativeTTBridgeResolveVideo(safeAuthor, vid, force, 6500);
+    if (rawBridge) {
+      try {
+        const obj = JSON.parse(rawBridge);
+        const bridgeUrls: string[] = Array.isArray(obj?.urls)
+          ? obj.urls.filter((u: any) => typeof u === "string" && u.startsWith("http"))
+          : [];
+        let mapped: TTVideo | null = null;
+        if (typeof obj?.item === "string" && obj.item.startsWith("{")) {
+          mapped = mapItem(JSON.parse(obj.item));
+        }
+        if (mapped && bridgeUrls.length) {
+          mapped.play = bridgeUrls[0];
+          mapped.playCandidates = bridgeUrls.slice(0, 6);
+          setBounded(videoCache, vid, { t: Date.now(), v: mapped }, 80);
+          return mapped;
+        }
+        if (bridgeUrls.length) {
+          const minimal: TTVideo = {
+            id: vid,
+            author: safeAuthor === "i" ? "tiktok" : safeAuthor,
+            desc: "",
+            play: bridgeUrls[0],
+            playCandidates: bridgeUrls.slice(0, 6),
+          };
+          setBounded(videoCache, vid, { t: Date.now(), v: minimal }, 80);
+          return minimal;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+
+    // 3. /embed/v2/<id> 兜底
+    const em = await fetchEmbedVideoFallback(vid);
+    if (em?.play) {
+      setBounded(videoCache, vid, { t: Date.now(), v: em }, 80);
+      return em;
+    }
+    return null;
   })().finally(() => {
     videoInflight.delete(vid);
   });
 
-  videoInflight.set(vid, job);
+  if (!force) {
+    videoInflight.set(vid, job);
+  }
   return job;
 }
 
-/** 同步读取已缓存的免 Cookie 直链（供播放器 0ms 秒播命中） */
-export function getCachedDirectVideo(id: string): TTVideo | undefined {
-  const hit = videoCache.get(String(id));
-  return hit && Date.now() - hit.t < 20 * 60 * 1000 ? hit.v : undefined;
+export async function ttEmbedVideo(id: string): Promise<TTVideo | null> {
+  return ttDesktopVideo("i", id, false);
 }
 
-/** 后台静默预解析前 N 条非直链视频的免 Cookie MP4 地址，点开即秒播 */
-export function prefetchVideoStreams(videos: TTVideo[], count = 4): void {
+/** 同步读取已缓存的电脑网页视频流信息（供播放器 0ms 秒播命中） */
+export function getCachedDirectVideo(id: string): TTVideo | undefined {
+  const hit = videoCache.get(String(id));
+  return hit && Date.now() - hit.t < 10 * 60 * 1000 ? hit.v : undefined;
+}
+
+/** 后台静默预热前 N 条视频的电脑网页流与访客 Cookie，点开即秒播 */
+export function prefetchVideoStreams(videos: TTVideo[], count = 3): void {
   let n = 0;
   for (const v of videos) {
     if (n >= count) break;
-    if (v.directPlay && v.play) continue;
     if (videoCache.has(v.id) || videoInflight.has(v.id)) continue;
     if (!/^\d{8,25}$/.test(v.id)) continue;
     n++;
-    void ttEmbedVideo(v.id);
+    void ttDesktopVideo(v.author, v.id, false);
   }
+}
+
+/**
+ * 生成播放器实际使用的流地址：
+ *  - Android 原生环境：走本地 127.0.0.1 流媒体代理，自动附带电脑网页版 tt_chain_token / ttwid Cookie
+ *    与 Referer: https://www.tiktok.com/，支持 Range(206) 拖拽与 403 自动网页重取流
+ *  - 浏览器预览环境：返回候选直链
+ */
+export function ttBuildStreamUrl(
+  v: Pick<TTVideo, "id" | "author" | "play" | "playCandidates">,
+  opts?: { primary?: string; forceRefresh?: boolean; nonce?: number }
+): string {
+  const ordered: string[] = [];
+  const push = (u?: string) => {
+    if (u && u.startsWith("http") && !ordered.includes(u)) ordered.push(u);
+  };
+  push(opts?.primary);
+  push(v.play);
+  if (v.playCandidates) {
+    for (const c of v.playCandidates) push(c);
+  }
+
+  const port = getNativeStreamPort();
+  if (port > 0) {
+    const params = new URLSearchParams();
+    params.set("vid", String(v.id));
+    params.set("author", v.author || "i");
+    if (opts?.forceRefresh) params.set("r", "1");
+    if (opts?.nonce) params.set("n", String(opts.nonce));
+    for (const u of ordered.slice(0, 5)) {
+      params.append("u", u);
+    }
+    return `http://127.0.0.1:${port}/ttstream?${params.toString()}`;
+  }
+
+  return ordered[0] || "";
 }
 
 /** 网页版"推荐"页：通常只有少量视频，用于后台静默发现新创作者 */
@@ -852,19 +1050,9 @@ export async function ttForYouPage(): Promise<TTVideo[]> {
   return out;
 }
 
-/** 单个视频详情（优先取免 Cookie 直链 embed/v2，再回退网页视频详情页） */
+/** 单个视频详情（直接通过 TikTok 电脑网页版取流并补全互动数据） */
 export async function ttDetail(author: string, id: string): Promise<TTVideo | null> {
-  const em = await ttEmbedVideo(id);
-  if (em?.play) return em;
-  try {
-    const safeAuthor = author && author !== "tiktok" ? author : "_";
-    const html = await getText(`${ORIGIN}/@${encodeURIComponent(safeAuthor)}/video/${id}`, undefined, 4800);
-    const d = extractScriptJson(html, "__UNIVERSAL_DATA_FOR_REHYDRATION__");
-    const it = d.__DEFAULT_SCOPE__?.["webapp.video-detail"]?.itemInfo?.itemStruct;
-    return it ? mapItem(it) : em;
-  } catch {
-    return em;
-  }
+  return ttDesktopVideo(author, id, false);
 }
 
 export const ttEmbedPlayer = (id: string, muted = false) =>
@@ -1041,7 +1229,8 @@ async function ttHashtagEmbed(tag: string): Promise<{ info?: TTHashtag; videos: 
       .filter((v: any) => v && v.id && !v.privateItem)
       .map((v: any) => {
         const author = v.authorUniqueId || v.authorInfos?.uniqueId || "tiktok";
-        const play = v.playAddr || urlOf(v.video?.urls) || undefined;
+        const cands = collectPlayCandidates(v.video, v);
+        const play = cands[0] || v.playAddr || urlOf(v.video?.urls) || undefined;
         const cover = v.originCoverUrl || v.coverUrl || urlOf(v.coversOrigin) || urlOf(v.covers);
         const item: TTVideo = {
           id: String(v.id),
@@ -1052,7 +1241,7 @@ async function ttHashtagEmbed(tag: string): Promise<{ info?: TTHashtag; videos: 
           desc: v.desc ?? v.text ?? "",
           cover,
           play,
-          directPlay: Boolean(play),
+          playCandidates: cands.length ? cands : play ? [play] : undefined,
           plays: toNum(v.playCount),
           likes: toNum(v.diggCount),
           comments: toNum(v.commentCount),
@@ -1139,8 +1328,15 @@ export async function ttHashtag(
         const m = mapItem(raw);
         if (!m) continue;
         const prev = byId.get(m.id);
-        if (prev?.directPlay && prev.play) {
-          byId.set(m.id, { ...m, play: prev.play, directPlay: true, cover: m.cover || prev.cover });
+        if (prev) {
+          const mergedCands = [...new Set([...(m.playCandidates || []), ...(prev.playCandidates || []), ...(m.play ? [m.play] : []), ...(prev.play ? [prev.play] : [])])].slice(0, 6);
+          byId.set(m.id, {
+            ...prev,
+            ...m,
+            play: mergedCands[0] || m.play || prev.play,
+            playCandidates: mergedCands.length ? mergedCands : undefined,
+            cover: m.cover || prev.cover,
+          });
         } else {
           byId.set(m.id, m);
         }

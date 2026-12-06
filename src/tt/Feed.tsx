@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Heart, MessageCircle, Bookmark, Share2, Plus, Check, Volume2, VolumeX, Music2, MoreHorizontal, Loader2, Play, Send } from "lucide-react";
-import { TTVideo, getCachedDirectVideo, ttDetail, ttEmbedPlayer, ttEmbedVideo } from "../lib/tiktok";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Heart, MessageCircle, Bookmark, Share2, Plus, Check, Volume2, VolumeX, Music2, MoreHorizontal, Loader2, Play, Send, RefreshCw, ExternalLink } from "lucide-react";
+import { TTVideo, getCachedDirectVideo, ttBuildStreamUrl, ttDesktopVideo } from "../lib/tiktok";
+import { getNativeStreamPort } from "../lib/http";
 import { usePrefs, toggleItem, bump, addToSet, type TTMini } from "../lib/store";
 import { compact, share, openExternal } from "../lib/format";
 import { Sheet, Avatar } from "../components/ui";
 
 const mini = (v: TTVideo): TTMini => ({ id: v.id, author: v.author, desc: v.desc.slice(0, 90), cover: v.cover, cat: v.cat });
-export const ttUrl = (v: { author: string; id: string }) => `https://www.tiktok.com/@${v.author}/video/${v.id}`;
+export const ttUrl = (v: { author: string; id: string }) =>
+  `https://www.tiktok.com/@${v.author && v.author !== "tiktok" ? v.author : "i"}/video/${v.id}`;
 
 function Desc({ text, onTag }: { text: string; onTag?: (tag: string) => void }) {
   const parts = text.split(/(#[^\s#]+)/g);
@@ -57,45 +59,66 @@ function VideoCard({ v, active, near, nextUp, soundOn, setSoundOn, bottomInset, 
   const liked = p.ttLikes.some((x) => x.id === v.id);
   const faved = p.ttFavs.some((x) => x.id === v.id);
   const followed = p.ttFollows.some((x) => x.id === v.author);
-  const initDirect = getCachedDirectVideo(v.id);
-  const [src, setSrc] = useState(initDirect?.play || v.play);
-  const [isDirect, setIsDirect] = useState(Boolean(initDirect?.play || v.directPlay));
-  const [mode, setMode] = useState<"video" | "embed">("video");
+
+  const [resolved, setResolved] = useState<TTVideo | null>(() => getCachedDirectVideo(v.id) || null);
+  const [candIdx, setCandIdx] = useState(0);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [failed, setFailed] = useState(false);
   const [paused, setPaused] = useState(false);
   const [ready, setReady] = useState(false);
   const [hearts, setHearts] = useState<{ id: number; x: number; y: number }[]>([]);
+
   const vid = useRef<HTMLVideoElement>(null);
   const bar = useRef<HTMLDivElement>(null);
-  const frame = useRef<HTMLIFrameElement>(null);
   const lastTap = useRef(0);
   const tapTimer = useRef<number | undefined>(undefined);
-  const retriedDirect = useRef(false);
+  const retryStage = useRef(0);
 
-  // 当前或邻近卡片提前解析免 Cookie 直链：滑动过来即可 0 等待秒播
+  const nativeProxy = getNativeStreamPort() > 0;
+
+  const candidates = useMemo(() => {
+    const out: string[] = [];
+    const add = (u?: string) => {
+      if (u && u.startsWith("http") && !out.includes(u)) out.push(u);
+    };
+    if (resolved?.playCandidates) resolved.playCandidates.forEach(add);
+    add(resolved?.play);
+    if (v.playCandidates) v.playCandidates.forEach(add);
+    add(v.play);
+    return out;
+  }, [resolved, v.play, v.playCandidates]);
+
+  const effectiveAuthor =
+    resolved?.author && resolved.author !== "tiktok" ? resolved.author : v.author;
+
+  const streamSrc = useMemo(() => {
+    const primary = candidates[candIdx] || candidates[0];
+    return ttBuildStreamUrl(
+      {
+        id: v.id,
+        author: effectiveAuthor,
+        play: primary,
+        playCandidates: candidates,
+      },
+      {
+        primary,
+        forceRefresh: retryNonce > 0,
+        nonce: retryNonce || undefined,
+      }
+    );
+  }, [v.id, effectiveAuthor, candidates, candIdx, retryNonce]);
+
+  // 邻近卡片或缺少流地址时，静默通过 TikTok 电脑网页版预取 H.264 视频流与访客 Cookie
   useEffect(() => {
-    if (!(active || near) || mode === "embed") return;
+    if (!(active || near)) return;
     let dead = false;
-    if (!src) {
-      ttDetail(v.author, v.id)
-        .then((d) => {
-          if (dead) return;
-          if (d?.play) {
-            setSrc(d.play);
-            setIsDirect(Boolean(d.directPlay));
-          } else if (active) {
-            setMode("embed");
-          }
-        })
-        .catch(() => {
-          if (!dead && active) setMode("embed");
-        });
-    } else if (!isDirect && near && !active) {
-      // 下一条若来自搜索接口非直链，提前静默换取免 Cookie CDN 直链避免 403 重试延迟
-      ttEmbedVideo(v.id)
+    const needFetch = (!nativeProxy && candidates.length === 0) || (near && !active && !resolved && candidates.length <= 1);
+    if (needFetch) {
+      ttDesktopVideo(v.author, v.id, false)
         .then((d) => {
           if (!dead && d?.play) {
-            setSrc(d.play);
-            setIsDirect(true);
+            setResolved(d);
+            setFailed(false);
           }
         })
         .catch(() => {});
@@ -103,11 +126,11 @@ function VideoCard({ v, active, near, nextUp, soundOn, setSoundOn, bottomInset, 
     return () => {
       dead = true;
     };
-  }, [active, near, src, isDirect, mode, v.author, v.id]);
+  }, [active, near, nativeProxy, candidates.length, resolved, v.author, v.id]);
 
   useEffect(() => {
     const el = vid.current;
-    if (!el || mode !== "video") return;
+    if (!el || failed || !streamSrc) return;
     el.muted = !soundOn;
     if (active && !paused) {
       const pr = el.play();
@@ -128,18 +151,55 @@ function VideoCard({ v, active, near, nextUp, soundOn, setSoundOn, bottomInset, 
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, paused, soundOn, src, mode]);
+  }, [active, paused, soundOn, streamSrc, failed]);
 
   useEffect(() => {
     if (!active) setPaused(false);
   }, [active]);
 
-  const post = (type: string) => frame.current?.contentWindow?.postMessage({ "x-tiktok-player": true, type, value: undefined }, "*");
-  useEffect(() => {
-    if (mode !== "embed" || !active) return;
-    post(soundOn ? "unMute" : "mute");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [soundOn, mode, active]);
+  const handleVideoError = () => {
+    if (!nativeProxy && candIdx + 1 < candidates.length) {
+      setCandIdx((i) => i + 1);
+      return;
+    }
+    if (retryStage.current < 2) {
+      retryStage.current += 1;
+      setReady(false);
+      ttDesktopVideo(effectiveAuthor, v.id, true)
+        .then((d) => {
+          if (d?.play) {
+            setResolved(d);
+            setCandIdx(0);
+          }
+          setRetryNonce((n) => n + 1);
+        })
+        .catch(() => {
+          if (nativeProxy && retryStage.current === 1) {
+            setRetryNonce((n) => n + 1);
+          } else {
+            setFailed(true);
+          }
+        });
+      return;
+    }
+    setFailed(true);
+  };
+
+  const retryFromWebpage = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    retryStage.current = 0;
+    setFailed(false);
+    setReady(false);
+    setCandIdx(0);
+    ttDesktopVideo(effectiveAuthor, v.id, true)
+      .then((d) => {
+        if (d?.play) setResolved(d);
+        setRetryNonce((n) => n + 1);
+      })
+      .catch(() => {
+        setRetryNonce((n) => n + 1);
+      });
+  };
 
   const doLike = (x?: number, y?: number) => {
     if (!liked) {
@@ -165,12 +225,7 @@ function VideoCard({ v, active, near, nextUp, soundOn, setSoundOn, bottomInset, 
     } else {
       lastTap.current = now;
       tapTimer.current = window.setTimeout(() => {
-        if (mode === "embed") {
-          setPaused((pz) => {
-            post(pz ? "play" : "pause");
-            return !pz;
-          });
-        } else setPaused((pz) => !pz);
+        if (!failed) setPaused((pz) => !pz);
       }, 280);
     }
   };
@@ -182,41 +237,43 @@ function VideoCard({ v, active, near, nextUp, soundOn, setSoundOn, bottomInset, 
     el.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * el.duration;
   };
 
-  const landscape = v.w && v.h && v.w > v.h;
-  const likeNum = v.likes !== undefined ? v.likes + (liked ? 1 : 0) : undefined;
+  const coverUrl = v.cover || resolved?.cover;
+  const w = v.w ?? resolved?.w;
+  const h = v.h ?? resolved?.h;
+  const landscape = w && h && w > h;
+  const baseLikes = v.likes ?? resolved?.likes;
+  const likeNum = baseLikes !== undefined ? baseLikes + (liked ? 1 : 0) : undefined;
+  const commentNum = v.comments ?? resolved?.comments;
+  const shareNum = v.shares ?? resolved?.shares;
+  const playNum = v.plays ?? resolved?.plays;
 
   return (
     <div className="relative h-full w-full snap-start snap-always overflow-hidden bg-black">
       {/* 封面 */}
-      {v.cover && <img src={v.cover} alt="" referrerPolicy="no-referrer" className={`absolute inset-0 h-full w-full ${landscape ? "object-contain" : "object-cover"} transition-opacity duration-300 ${ready && active ? "opacity-0" : "opacity-100"}`} />}
+      {coverUrl && (
+        <img
+          src={coverUrl}
+          alt=""
+          referrerPolicy="no-referrer"
+          className={`absolute inset-0 h-full w-full ${landscape ? "object-contain" : "object-cover"} transition-opacity duration-300 ${ready && active && !failed ? "opacity-0" : "opacity-100"}`}
+        />
+      )}
 
-      {/* 播放器：当前与下一条提前缓冲，节省等待时间 */}
-      {mode === "video" && src && (active || near) && (
+      {/* 播放器：通过电脑网页版视频流 + 本地 Cookie 流代理直接播放，彻底告别 iframe Unable to load player */}
+      {!failed && streamSrc && (active || near) && (
         <video
           ref={vid}
-          src={src}
+          src={streamSrc}
           loop
           playsInline
           muted={!soundOn}
           preload={active || nextUp ? "auto" : "metadata"}
-          onPlaying={() => setReady(true)}
-          onError={() => {
-            if (!retriedDirect.current && !isDirect) {
-              retriedDirect.current = true;
-              ttEmbedVideo(v.id)
-                .then((d) => {
-                  if (d?.play && d.play !== src) {
-                    setSrc(d.play);
-                    setIsDirect(true);
-                  } else {
-                    setMode("embed");
-                  }
-                })
-                .catch(() => setMode("embed"));
-            } else {
-              setMode("embed");
-            }
+          onLoadedData={() => setReady(true)}
+          onPlaying={() => {
+            setReady(true);
+            setFailed(false);
           }}
+          onError={handleVideoError}
           onTimeUpdate={(e) => {
             const el = e.currentTarget;
             if (bar.current && el.duration) bar.current.style.width = (el.currentTime / el.duration) * 100 + "%";
@@ -224,21 +281,47 @@ function VideoCard({ v, active, near, nextUp, soundOn, setSoundOn, bottomInset, 
           className={`absolute inset-0 h-full w-full ${landscape ? "object-contain" : "object-cover"}`}
         />
       )}
-      {mode === "embed" && active && <iframe ref={frame} src={ttEmbedPlayer(v.id, !soundOn)} allow="autoplay; encrypted-media; fullscreen" referrerPolicy="strict-origin-when-cross-origin" onLoad={() => setReady(true)} className="pointer-events-none absolute inset-0 h-full w-full border-0 bg-black" title={v.id} />}
 
       {/* 点击层 */}
       <div className="absolute inset-0" onClick={onTap}>
-        {hearts.map((h) => (
-          <Heart key={h.id} className="animate-heart-pop pointer-events-none absolute h-24 w-24 fill-rose-500 text-rose-500 drop-shadow-lg" style={{ left: h.x, top: h.y }} />
+        {hearts.map((ht) => (
+          <Heart key={ht.id} className="animate-heart-pop pointer-events-none absolute h-24 w-24 fill-rose-500 text-rose-500 drop-shadow-lg" style={{ left: ht.x, top: ht.y }} />
         ))}
-        {paused && active && (
+        {paused && active && !failed && (
           <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/30 p-5">
             <Play className="h-12 w-12 fill-white/90 text-white/90" />
           </div>
         )}
-        {active && !ready && !paused && (
+        {active && !ready && !paused && !failed && (
           <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
             <Loader2 className="h-9 w-9 animate-spin text-white/70" />
+          </div>
+        )}
+        {active && failed && (
+          <div className="absolute left-1/2 top-1/2 flex w-[78%] max-w-[300px] -translate-x-1/2 -translate-y-1/2 flex-col items-center rounded-2xl bg-black/75 px-5 py-4 text-center backdrop-blur-md">
+            <p className="text-[14px] font-medium text-white">该视频流暂不可用</p>
+            <p className="mt-1 text-[12px] text-white/60">可能为图文作品、地区受限或节点超时</p>
+            <div className="mt-3.5 flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={retryFromWebpage}
+                className="flex items-center gap-1.5 rounded-full bg-rose-500 px-3.5 py-1.5 text-[12px] font-semibold text-white active:opacity-80"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                重新取流
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openExternal(ttUrl({ author: effectiveAuthor, id: v.id }));
+                }}
+                className="flex items-center gap-1.5 rounded-full bg-white/15 px-3.5 py-1.5 text-[12px] font-medium text-white active:bg-white/25"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                网页打开
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -249,14 +332,14 @@ function VideoCard({ v, active, near, nextUp, soundOn, setSoundOn, bottomInset, 
       {/* 右侧操作栏 */}
       <div className="absolute right-2 flex flex-col items-center gap-[18px]" style={{ bottom: bottomInset + 18 }}>
         <div className="relative mb-1">
-          <button onClick={() => onCreator(v.author)}>
+          <button onClick={() => onCreator(effectiveAuthor)}>
             <div className="rounded-full border-2 border-white">
-              <Avatar src={v.avatar} name={v.author} size={46} />
+              <Avatar src={v.avatar || resolved?.avatar} name={effectiveAuthor} size={46} />
             </div>
           </button>
           <button
             onClick={() => {
-              toggleItem("ttFollows", { id: v.author, name: v.nick || v.author, avatar: v.avatar });
+              toggleItem("ttFollows", { id: effectiveAuthor, name: v.nick || resolved?.nick || effectiveAuthor, avatar: v.avatar || resolved?.avatar });
               if (!followed) bump(v.cat, 3);
             }}
             className={`absolute -bottom-2.5 left-1/2 flex h-5 w-5 -translate-x-1/2 items-center justify-center rounded-full ${followed ? "bg-white text-rose-500" : "bg-rose-500 text-white"}`}
@@ -267,7 +350,7 @@ function VideoCard({ v, active, near, nextUp, soundOn, setSoundOn, bottomInset, 
         <Action onClick={() => (liked ? toggleItem("ttLikes", mini(v)) : doLike())} label={likeNum !== undefined ? compact(likeNum) : "喜欢"}>
           <Heart className={`h-8 w-8 drop-shadow ${liked ? "fill-rose-500 text-rose-500" : "fill-white text-white"}`} />
         </Action>
-        <Action onClick={() => onComment(v)} label={v.comments !== undefined ? compact(v.comments) : "评论"}>
+        <Action onClick={() => onComment(v)} label={commentNum !== undefined ? compact(commentNum) : "评论"}>
           <MessageCircle className="h-8 w-8 fill-white text-white drop-shadow" />
         </Action>
         <Action
@@ -279,27 +362,27 @@ function VideoCard({ v, active, near, nextUp, soundOn, setSoundOn, bottomInset, 
         >
           <Bookmark className={`h-8 w-8 drop-shadow ${faved ? "fill-amber-400 text-amber-400" : "fill-white text-white"}`} />
         </Action>
-        <Action onClick={() => share(v.desc || "TikTok 视频", ttUrl(v))} label={v.shares !== undefined ? compact(v.shares) : "分享"}>
+        <Action onClick={() => share(v.desc || "TikTok 视频", ttUrl({ author: effectiveAuthor, id: v.id }))} label={shareNum !== undefined ? compact(shareNum) : "分享"}>
           <Share2 className="h-8 w-8 fill-white text-white drop-shadow" />
         </Action>
         <Action onClick={() => onMore(v)} label="">
           <MoreHorizontal className="h-7 w-7 text-white drop-shadow" />
         </Action>
         <div className="animate-spin-slow flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-zinc-700 to-zinc-900 ring-8 ring-zinc-900/80" style={{ animationPlayState: paused ? "paused" : "running" }}>
-          <Avatar src={v.avatar} name={v.author} size={24} />
+          <Avatar src={v.avatar || resolved?.avatar} name={effectiveAuthor} size={24} />
         </div>
       </div>
 
       {/* 左下信息 */}
       <div className="pointer-events-none absolute left-3 right-20 text-white" style={{ bottom: bottomInset + 18 }}>
-        <button onClick={() => onCreator(v.author)} className="pointer-events-auto mb-1.5 text-[16px] font-bold drop-shadow">
-          @{v.author}
+        <button onClick={() => onCreator(effectiveAuthor)} className="pointer-events-auto mb-1.5 text-[16px] font-bold drop-shadow">
+          @{effectiveAuthor}
         </button>
-        <Desc text={v.desc} onTag={onTag} />
+        <Desc text={v.desc || resolved?.desc || ""} onTag={onTag} />
         <div className="mt-2 flex items-center gap-1.5 text-[13px]">
           <Music2 className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">{v.music || "原声"} · {v.nick || v.author}</span>
-          {v.plays !== undefined && <span className="shrink-0 text-white/70">· ▶ {compact(v.plays)}</span>}
+          <span className="truncate">{v.music || resolved?.music || "原声"} · {v.nick || resolved?.nick || effectiveAuthor}</span>
+          {playNum !== undefined && <span className="shrink-0 text-white/70">· ▶ {compact(playNum)}</span>}
         </div>
       </div>
 
@@ -309,7 +392,7 @@ function VideoCard({ v, active, near, nextUp, soundOn, setSoundOn, bottomInset, 
       </button>
 
       {/* 进度条 */}
-      {mode === "video" && (
+      {!failed && (
         <div onPointerDown={seek} onPointerMove={(e) => e.buttons && seek(e)} className="absolute inset-x-0 z-10 h-4 touch-none" style={{ bottom: bottomInset - 8 }}>
           <div className="absolute inset-x-0 bottom-2 h-[2px] bg-white/25">
             <div ref={bar} className="h-full w-0 bg-white" />

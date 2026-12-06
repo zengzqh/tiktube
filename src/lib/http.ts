@@ -3,7 +3,7 @@ import { Capacitor, CapacitorHttp } from "@capacitor/core";
 /**
  * 网络层（国际网络/代理直连极速版）：
  *  - 在 Android APK 内使用 CapacitorHttp 原生直连官网电脑网页版（无跨域限制，设置快速连接/读取超时防止挂起）
- *  - 在 Node 自检脚本（selftest）内直连请求并完整保留 Cookie 会话头
+ *  - 自动捕获并同步 TikTok 电脑网页版匿名访客 Cookie（tt_chain_token / ttwid）至本地流媒体代理，彻底避免视频 403
  *  - 对并发相同 URL 请求自动去重复用（In-flight Dedup），所有响应与会话 Cookie 仅驻留内存
  */
 
@@ -55,13 +55,99 @@ async function fetchTimed(url: string, init?: RequestInit, timeoutMs = DEFAULT_T
   }
 }
 
-function nativeHeaders(extra?: Record<string, string>): Record<string, string> {
-  return {
+// ── TikTok 电脑网页版共享访客 Cookie 罐（纯内存，同步至原生流代理） ───────────
+const tiktokCookieJar = new Map<string, string>();
+
+function isTikTokTarget(url: string): boolean {
+  try {
+    const h = new URL(url).hostname.toLowerCase();
+    return (
+      h === "tiktok.com" ||
+      h.endsWith(".tiktok.com") ||
+      h.endsWith(".tiktokv.com") ||
+      h.endsWith(".tiktokv.us") ||
+      h.endsWith(".tiktokcdn.com") ||
+      h.endsWith(".tiktokcdn-us.com") ||
+      h.endsWith(".byteoversea.com")
+    );
+  } catch {
+    return url.includes("tiktok.com");
+  }
+}
+
+export function getTikTokCookieString(): string {
+  if (tiktokCookieJar.size === 0) return "";
+  const parts: string[] = [];
+  tiktokCookieJar.forEach((v, k) => {
+    if (k && v) parts.push(`${k}=${v}`);
+  });
+  return parts.join("; ").slice(0, 4096);
+}
+
+function pushCookiesToNativeBridge() {
+  if (typeof window === "undefined") return;
+  const serialized = getTikTokCookieString();
+  if (!serialized) return;
+  try {
+    (window as any).LiteTTBridge?.syncCookies?.(serialized);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function absorbTikTokCookies(pairs: Array<[string, string]>) {
+  if (!pairs || pairs.length === 0) return;
+  let changed = false;
+  for (const [k, v] of pairs) {
+    if (!k || !v) continue;
+    if (tiktokCookieJar.get(k) !== v) {
+      tiktokCookieJar.set(k, v);
+      changed = true;
+    }
+  }
+  if (changed) {
+    pushCookiesToNativeBridge();
+  }
+}
+
+function mergeCookieStrings(baseCookie: string, extraCookie?: string): string {
+  if (!baseCookie) return extraCookie || "";
+  if (!extraCookie) return baseCookie;
+  const merged = new Map<string, string>();
+  for (const src of [baseCookie, extraCookie]) {
+    for (const seg of src.split(";")) {
+      const eq = seg.indexOf("=");
+      if (eq <= 0) continue;
+      const k = seg.slice(0, eq).trim();
+      const v = seg.slice(eq + 1).trim();
+      if (k && v) merged.set(k, v);
+    }
+  }
+  const out: string[] = [];
+  merged.forEach((v, k) => out.push(`${k}=${v}`));
+  return out.join("; ");
+}
+
+function nativeHeaders(url: string, extra?: Record<string, string>): Record<string, string> {
+  const isTT = isTikTokTarget(url);
+  const explicitCookie = extra?.Cookie ?? extra?.cookie;
+  const rest: Record<string, string> = {};
+  if (extra) {
+    for (const [k, v] of Object.entries(extra)) {
+      if (k.toLowerCase() !== "cookie") rest[k] = v;
+    }
+  }
+  const cookieHeader = isTT
+    ? mergeCookieStrings(getTikTokCookieString(), explicitCookie)
+    : explicitCookie || "CONSENT=YES+1; SOCS=CAI";
+
+  const headers: Record<string, string> = {
     "User-Agent": DESKTOP_UA,
-    "Accept-Language": `${lang.hl},zh;q=0.9,en-US;q=0.8,en;q=0.7`,
-    Cookie: "CONSENT=YES+1; SOCS=CAI",
-    ...extra,
+    "Accept-Language": isTT ? `en-US,en;q=0.9,${lang.hl};q=0.8` : `${lang.hl},zh;q=0.9,en-US;q=0.8,en;q=0.7`,
+    ...rest,
   };
+  if (cookieHeader) headers.Cookie = cookieHeader;
+  return headers;
 }
 
 const PROXIES = [
@@ -117,7 +203,7 @@ async function webFetch(url: string, init?: RequestInit, timeoutMs = DEFAULT_TIM
 
 const mem = new Map<string, { t: number; v: string }>();
 const inflightGet = new Map<string, Promise<string>>();
-const MEM_MAX = 90; // 内存缓存条数上限，兼顾极速秒开与低内存占用
+const MEM_MAX = 90;
 const TTL = 15 * 60 * 1000;
 const clearHooks = new Set<() => void>();
 
@@ -137,6 +223,8 @@ function remember(k: string, v: string) {
 export function clearMemoryCache() {
   mem.clear();
   inflightGet.clear();
+  tiktokCookieJar.clear();
+  cachedStreamPort = 0;
   clearHooks.forEach((fn) => {
     try {
       fn();
@@ -159,7 +247,7 @@ export interface RawHttpResponse {
 }
 
 /**
- * 底层直连请求（保留响应头与 Set-Cookie，带严格超时控制防止代理慢节点卡死）
+ * 底层直连请求（保留响应头与 Set-Cookie，自动捕获 TikTok 电脑网页版访客 Cookie）
  */
 export async function requestRaw(opts: {
   url: string;
@@ -171,9 +259,10 @@ export async function requestRaw(opts: {
   const method = opts.method ?? "GET";
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const connectTimeout = Math.min(timeoutMs, 4500);
+  const isTT = isTikTokTarget(opts.url);
 
   if (isNative) {
-    const headers = nativeHeaders(opts.headers);
+    const headers = nativeHeaders(opts.url, opts.headers);
     const call =
       method === "POST"
         ? CapacitorHttp.post({
@@ -201,16 +290,20 @@ export async function requestRaw(opts: {
       normHeaders[lk] = String(v);
       if (lk === "set-cookie") rawSetCookie = rawSetCookie ? `${rawSetCookie}, ${v}` : String(v);
     }
+    const setCookies = parseSetCookieHeader(rawSetCookie);
+    if (isTT && setCookies.length > 0) {
+      absorbTikTokCookies(setCookies);
+    }
     return {
       status: res.status,
       text: asText(res.data),
       headers: normHeaders,
-      setCookies: parseSetCookieHeader(rawSetCookie),
+      setCookies,
     };
   }
 
   if (isNode) {
-    const headers = nativeHeaders(opts.headers);
+    const headers = nativeHeaders(opts.url, opts.headers);
     const r = await fetchTimed(
       opts.url,
       {
@@ -227,11 +320,15 @@ export async function requestRaw(opts: {
       normHeaders[k.toLowerCase()] = v;
     });
     const scList = typeof (r.headers as any).getSetCookie === "function" ? (r.headers as any).getSetCookie() : normHeaders["set-cookie"];
+    const setCookies = parseSetCookieHeader(scList);
+    if (isTT && setCookies.length > 0) {
+      absorbTikTokCookies(setCookies);
+    }
     return {
       status: r.status,
       text,
       headers: normHeaders,
-      setCookies: parseSetCookieHeader(scList),
+      setCookies,
     };
   }
 
@@ -308,8 +405,9 @@ export async function getJson(url: string, extraHeaders?: Record<string, string>
   return JSON.parse(await getText(url, extraHeaders, timeoutMs));
 }
 
-// ── Android 预热离屏桌面版 WebView 桥接调用 ───────────────────────────────────
+// ── Android 原生流代理与预热离屏桌面版 WebView 桥接调用 ─────────────────────────
 let bridgeSeq = 1;
+let cachedStreamPort = 0;
 const bridgeWaiters = new Map<string, (payload: string) => void>();
 
 if (typeof window !== "undefined") {
@@ -322,6 +420,22 @@ if (typeof window !== "undefined") {
   };
 }
 
+export function getNativeStreamPort(): number {
+  if (cachedStreamPort > 0) return cachedStreamPort;
+  if (typeof window === "undefined") return 0;
+  try {
+    const p = Number((window as any).LiteTTBridge?.getStreamPort?.() || 0);
+    if (Number.isFinite(p) && p > 0) {
+      cachedStreamPort = p;
+      pushCookiesToNativeBridge();
+      return p;
+    }
+  } catch {
+    /* ignore */
+  }
+  return 0;
+}
+
 export function hasNativeTTBridge(): boolean {
   return typeof window !== "undefined" && typeof (window as any).LiteTTBridge?.search === "function";
 }
@@ -329,9 +443,36 @@ export function hasNativeTTBridge(): boolean {
 export function warmNativeTTBridge(): void {
   try {
     (window as any).LiteTTBridge?.warm?.();
+    getNativeStreamPort();
   } catch {
     /* ignore */
   }
+}
+
+export function nativeTTBridgeResolveVideo(author: string, vid: string, force = false, timeoutMs = 6800): Promise<string> {
+  if (typeof window === "undefined" || typeof (window as any).LiteTTBridge?.resolveVideo !== "function") {
+    return Promise.resolve("");
+  }
+  const reqId = `ttv_${Date.now()}_${bridgeSeq++}`;
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => {
+      if (bridgeWaiters.has(reqId)) {
+        bridgeWaiters.delete(reqId);
+        resolve("");
+      }
+    }, timeoutMs);
+    bridgeWaiters.set(reqId, (payload) => {
+      window.clearTimeout(timer);
+      resolve(payload);
+    });
+    try {
+      (window as any).LiteTTBridge.resolveVideo(reqId, author || "i", vid, force);
+    } catch {
+      window.clearTimeout(timer);
+      bridgeWaiters.delete(reqId);
+      resolve("");
+    }
+  });
 }
 
 export function nativeTTBridgeFetchJson(apiUrl: string, timeoutMs = 4800): Promise<string> {

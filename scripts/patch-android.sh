@@ -9,6 +9,9 @@ echo "✔ MainActivity 已替换（禁用磁盘缓存）"
 
 MANIFEST="android/app/src/main/AndroidManifest.xml"
 sed -i 's/android:allowBackup="true"/android:allowBackup="false"/' "$MANIFEST"
+if ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
+  sed -i 's/<application/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
+fi
 # 允许横屏看长视频，同时不重建 Activity
 if ! grep -q "screenOrientation" "$MANIFEST"; then
   sed -i 's/<activity/<activity android:screenOrientation="fullUser"/' "$MANIFEST"
