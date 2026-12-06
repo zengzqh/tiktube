@@ -31,10 +31,12 @@ import {
   formatTTTime,
   ttHashtag,
   ttHotSuggestions,
+  ttLocalSuggest,
   ttSearchGeneral,
   ttSearchUsers,
   ttSearchVideos,
   ttSuggest,
+  warmTikTok,
 } from "../lib/tiktok";
 import {
   bump,
@@ -337,7 +339,12 @@ export function SearchPage({
     return doubled.slice(start, start + 6);
   }, [hotPool, guessPage]);
 
-  // 实时输入联想
+  // 打开搜索页立即确保后台连接与 WebView 处于预热态
+  useEffect(() => {
+    warmTikTok();
+  }, []);
+
+  // 0ms 本地即时联想 + 90ms 防抖流式拉取远端联想
   useEffect(() => {
     window.clearTimeout(sugTimer.current);
     if (!typing || !q.trim()) {
@@ -345,10 +352,19 @@ export function SearchPage({
       return;
     }
     const text = q.trim();
+    setSugs(ttLocalSuggest(text));
+    let cancelled = false;
     sugTimer.current = window.setTimeout(() => {
-      ttSuggest(text).then((list) => setSugs(list));
-    }, 180);
-    return () => window.clearTimeout(sugTimer.current);
+      ttSuggest(text, (partial) => {
+        if (!cancelled) setSugs(partial);
+      }).then((list) => {
+        if (!cancelled) setSugs(list);
+      });
+    }, 90);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(sugTimer.current);
+    };
   }, [q, typing]);
 
   const executeSearch = useCallback(
@@ -373,7 +389,13 @@ export function SearchPage({
       setUsrRes(null);
 
       try {
-        const res = await ttSearchGeneral(clean, { sort: nextSort, publishTime: nextTime });
+        const res = await ttSearchGeneral(clean, {
+          sort: nextSort,
+          publishTime: nextTime,
+          onPartial: (partial) => {
+            if (myReq === reqToken.current) setTopRes(partial);
+          },
+        });
         if (myReq !== reqToken.current) return;
         setTopRes(res);
       } catch {
@@ -391,21 +413,29 @@ export function SearchPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 切换到「视频」或「用户」Tab 时按需加载专属列表
+  // 切换到「视频」或「用户」Tab 时先复用已有结果 0ms 上屏，后台并发补全专属列表
   useEffect(() => {
     if (typing || !submittedQ) return;
     let cancelled = false;
     if (tab === "video" && !vidRes && !vidLoading) {
+      if (topRes && topRes.videos.length > 0) setVidRes(topRes);
       setVidLoading(true);
-      ttSearchVideos(submittedQ, { sort, publishTime })
+      ttSearchVideos(submittedQ, {
+        sort,
+        publishTime,
+        onPartial: (pRes) => !cancelled && setVidRes(pRes),
+      })
         .then((r) => !cancelled && setVidRes(r))
-        .catch(() => !cancelled && setVidRes(topRes || { users: [], videos: [], hashtags: [] }))
+        .catch(() => !cancelled && setVidRes((prev) => prev || topRes || { users: [], videos: [], hashtags: [] }))
         .finally(() => !cancelled && setVidLoading(false));
     } else if (tab === "user" && !usrRes && !usrLoading) {
+      if (topRes && topRes.users.length > 0) setUsrRes({ users: topRes.users });
       setUsrLoading(true);
-      ttSearchUsers(submittedQ)
+      ttSearchUsers(submittedQ, {
+        onPartial: (users) => !cancelled && setUsrRes((prev) => ({ ...prev, users })),
+      })
         .then((r) => !cancelled && setUsrRes(r))
-        .catch(() => !cancelled && setUsrRes({ users: topRes?.users || [] }))
+        .catch(() => !cancelled && setUsrRes((prev) => prev || { users: topRes?.users || [] }))
         .finally(() => !cancelled && setUsrLoading(false));
     }
     return () => {
@@ -888,13 +918,13 @@ export function SearchPage({
           {/* ── 综合 Tab ── */}
           {tab === "top" && (
             <div className="min-h-0 flex-1 overflow-y-auto pb-8" onScroll={(e) => nearBottom(e, loadMoreTop)}>
-              {topLoading && <SearchGridSkeleton />}
-              {!topLoading && topErr && (
+              {topLoading && !topRes && <SearchGridSkeleton />}
+              {!topLoading && topErr && !topRes && (
                 <SearchError onRetry={() => executeSearch(submittedQ)} />
               )}
-              {!topLoading && !topErr && topRes && (
+              {topRes && (
                 <>
-                  {topRes.users.length === 0 && topRes.videos.length === 0 ? (
+                  {topRes.users.length === 0 && topRes.videos.length === 0 && !topLoading ? (
                     <SearchEmpty query={submittedQ} onTryTag={() => onTag(submittedQ.replace(/^[@#]+/, "").replace(/\s+/g, ""))} />
                   ) : (
                     <>
@@ -1225,7 +1255,11 @@ export function TagPage({
     let dead = false;
     setLoading(true);
     setErr(false);
-    ttHashtag(cleanName, "0")
+    ttHashtag(cleanName, "0", (partial) => {
+      if (dead) return;
+      setInfo(partial.info);
+      setVideos(partial.videos);
+    })
       .then((res) => {
         if (dead) return;
         setInfo(res.info);

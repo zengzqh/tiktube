@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Heart, MessageCircle, Bookmark, Share2, Plus, Check, Volume2, VolumeX, Music2, MoreHorizontal, Loader2, Play, Send } from "lucide-react";
-import { TTVideo, ttDetail, ttEmbedPlayer, ttEmbedVideo } from "../lib/tiktok";
+import { TTVideo, getCachedDirectVideo, ttDetail, ttEmbedPlayer, ttEmbedVideo } from "../lib/tiktok";
 import { usePrefs, toggleItem, bump, addToSet, type TTMini } from "../lib/store";
 import { compact, share, openExternal } from "../lib/format";
 import { Sheet, Avatar } from "../components/ui";
@@ -41,6 +41,7 @@ interface CardProps {
   v: TTVideo;
   active: boolean;
   near: boolean;
+  nextUp?: boolean;
   soundOn: boolean;
   setSoundOn: (b: boolean) => void;
   bottomInset: number;
@@ -51,12 +52,14 @@ interface CardProps {
   onHideFail?: () => void;
 }
 
-function VideoCard({ v, active, near, soundOn, setSoundOn, bottomInset, onCreator, onTag, onComment, onMore }: CardProps) {
+function VideoCard({ v, active, near, nextUp, soundOn, setSoundOn, bottomInset, onCreator, onTag, onComment, onMore }: CardProps) {
   const p = usePrefs();
   const liked = p.ttLikes.some((x) => x.id === v.id);
   const faved = p.ttFavs.some((x) => x.id === v.id);
   const followed = p.ttFollows.some((x) => x.id === v.author);
-  const [src, setSrc] = useState(v.play);
+  const initDirect = getCachedDirectVideo(v.id);
+  const [src, setSrc] = useState(initDirect?.play || v.play);
+  const [isDirect, setIsDirect] = useState(Boolean(initDirect?.play || v.directPlay));
   const [mode, setMode] = useState<"video" | "embed">("video");
   const [paused, setPaused] = useState(false);
   const [ready, setReady] = useState(false);
@@ -68,21 +71,39 @@ function VideoCard({ v, active, near, soundOn, setSoundOn, bottomInset, onCreato
   const tapTimer = useRef<number | undefined>(undefined);
   const retriedDirect = useRef(false);
 
-  // 没有播放地址（例如收藏夹里的老条目）时，现场向网页版取一次
+  // 当前或邻近卡片提前解析免 Cookie 直链：滑动过来即可 0 等待秒播
   useEffect(() => {
-    if (!active || src || mode === "embed") return;
+    if (!(active || near) || mode === "embed") return;
     let dead = false;
-    ttDetail(v.author, v.id)
-      .then((d) => {
-        if (dead) return;
-        if (d?.play) setSrc(d.play);
-        else setMode("embed");
-      })
-      .catch(() => !dead && setMode("embed"));
+    if (!src) {
+      ttDetail(v.author, v.id)
+        .then((d) => {
+          if (dead) return;
+          if (d?.play) {
+            setSrc(d.play);
+            setIsDirect(Boolean(d.directPlay));
+          } else if (active) {
+            setMode("embed");
+          }
+        })
+        .catch(() => {
+          if (!dead && active) setMode("embed");
+        });
+    } else if (!isDirect && near && !active) {
+      // 下一条若来自搜索接口非直链，提前静默换取免 Cookie CDN 直链避免 403 重试延迟
+      ttEmbedVideo(v.id)
+        .then((d) => {
+          if (!dead && d?.play) {
+            setSrc(d.play);
+            setIsDirect(true);
+          }
+        })
+        .catch(() => {});
+    }
     return () => {
       dead = true;
     };
-  }, [active, src, mode, v.author, v.id]);
+  }, [active, near, src, isDirect, mode, v.author, v.id]);
 
   useEffect(() => {
     const el = vid.current;
@@ -169,7 +190,7 @@ function VideoCard({ v, active, near, soundOn, setSoundOn, bottomInset, onCreato
       {/* 封面 */}
       {v.cover && <img src={v.cover} alt="" referrerPolicy="no-referrer" className={`absolute inset-0 h-full w-full ${landscape ? "object-contain" : "object-cover"} transition-opacity duration-300 ${ready && active ? "opacity-0" : "opacity-100"}`} />}
 
-      {/* 播放器：只给当前和下一条挂载，节省内存 */}
+      {/* 播放器：当前与下一条提前缓冲，节省等待时间 */}
       {mode === "video" && src && (active || near) && (
         <video
           ref={vid}
@@ -177,15 +198,19 @@ function VideoCard({ v, active, near, soundOn, setSoundOn, bottomInset, onCreato
           loop
           playsInline
           muted={!soundOn}
-          preload={active ? "auto" : "metadata"}
+          preload={active || nextUp ? "auto" : "metadata"}
           onPlaying={() => setReady(true)}
           onError={() => {
-            if (!retriedDirect.current && !v.directPlay) {
+            if (!retriedDirect.current && !isDirect) {
               retriedDirect.current = true;
               ttEmbedVideo(v.id)
                 .then((d) => {
-                  if (d?.play && d.play !== src) setSrc(d.play);
-                  else setMode("embed");
+                  if (d?.play && d.play !== src) {
+                    setSrc(d.play);
+                    setIsDirect(true);
+                  } else {
+                    setMode("embed");
+                  }
                 })
                 .catch(() => setMode("embed"));
             } else {
@@ -341,7 +366,7 @@ export function VideoFeed({ videos, startIndex = 0, active = true, loading, bott
   }, []);
 
   useEffect(() => {
-    if (onNeedMore && videos.length - idx <= 3 && !loading) onNeedMore();
+    if (onNeedMore && videos.length - idx <= 5 && !loading) onNeedMore();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [idx, videos.length]);
 
@@ -355,7 +380,7 @@ export function VideoFeed({ videos, startIndex = 0, active = true, loading, bott
         {videos.map((v, i) =>
           Math.abs(i - idx) <= 3 ? (
             <div key={v.id} className="h-full w-full snap-start snap-always">
-              <VideoCard v={v} active={active && i === idx} near={i === idx + 1} soundOn={soundOn} setSoundOn={setSoundOn} bottomInset={bottomInset} onCreator={onCreator} onTag={onTag} onComment={setComment} onMore={setMore} />
+              <VideoCard v={v} active={active && i === idx} near={i === idx + 1 || i === idx + 2} nextUp={i === idx + 1} soundOn={soundOn} setSoundOn={setSoundOn} bottomInset={bottomInset} onCreator={onCreator} onTag={onTag} onComment={setComment} onMore={setMore} />
             </div>
           ) : (
             <div key={v.id} className="h-full w-full snap-start snap-always bg-black" />

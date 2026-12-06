@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, Home, Compass, Plus, Bookmark, User, Search, Heart, Play, Settings, Check, RefreshCw, BadgeCheck, WifiOff } from "lucide-react";
-import { TTFeed, TTVideo, TTUser, ttCreator, ttFollowingFeed } from "../lib/tiktok";
+import { TTFeed, TTVideo, TTUser, ttCreator, ttFollowingFeed, warmTikTok } from "../lib/tiktok";
 import { usePrefs, toggleItem, bump, type TTMini } from "../lib/store";
 import { CATS, catById } from "../lib/cats";
 import { compact } from "../lib/format";
@@ -58,16 +58,32 @@ export function TikTokApp() {
     if (busy.current) return;
     busy.current = true;
     setLoading(true);
+    let deliveredCount = 0;
     try {
       if (!feedRef.current) feedRef.current = new TTFeed(p.ttHidden);
-      let got = await feedRef.current.more(3);
-      if (!got.length) got = await feedRef.current.more(3);
-      if (!got.length && !isNative && videos.length === 0) got = DEMO_TT;
-      if (!got.length && videos.length === 0) setFailed(true);
-      setVideos((v) => [...v, ...got]);
+      const pushBatch = (batch: TTVideo[]) => {
+        if (!batch.length) return;
+        deliveredCount += batch.length;
+        setFailed(false);
+        setVideos((prev) => {
+          const seen = new Set(prev.map((x) => x.id));
+          const fresh = batch.filter((x) => !seen.has(x.id));
+          return fresh.length ? [...prev, ...fresh] : prev;
+        });
+      };
+      const rest = await feedRef.current.more(4, pushBatch);
+      pushBatch(rest);
+      if (deliveredCount === 0 && videos.length === 0) {
+        const retryRest = await feedRef.current.more(4, pushBatch);
+        pushBatch(retryRest);
+      }
+      if (deliveredCount === 0 && videos.length === 0) {
+        if (!isNative) setVideos(DEMO_TT);
+        else setFailed(true);
+      }
     } catch {
-      if (!isNative && videos.length === 0) setVideos(DEMO_TT);
-      else if (videos.length === 0) setFailed(true);
+      if (!isNative && videos.length === 0 && deliveredCount === 0) setVideos(DEMO_TT);
+      else if (videos.length === 0 && deliveredCount === 0) setFailed(true);
     } finally {
       busy.current = false;
       setLoading(false);
@@ -76,6 +92,7 @@ export function TikTokApp() {
   }, [videos.length]);
 
   useEffect(() => {
+    warmTikTok();
     loadMore();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -94,10 +111,16 @@ export function TikTokApp() {
   const followKey = p.ttFollows.map((f) => f.id).join(",");
   useEffect(() => {
     if (homeTab !== "follow" || !p.ttFollows.length) return;
+    let cancelled = false;
     setFollowLoading(true);
-    ttFollowingFeed(p.ttFollows.map((f) => f.id).slice(0, 12))
-      .then(setFollow)
-      .finally(() => setFollowLoading(false));
+    ttFollowingFeed(p.ttFollows.map((f) => f.id).slice(0, 12), (partial) => {
+      if (!cancelled) setFollow(partial);
+    })
+      .then((all) => !cancelled && setFollow(all))
+      .finally(() => !cancelled && setFollowLoading(false));
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [homeTab, followKey]);
 
@@ -337,11 +360,35 @@ function CatPage({ id, onOpen, onCreator }: { id: string; onOpen: OpenFn; onCrea
   const [videos, setVideos] = useState<TTVideo[] | null>(null);
   const [users, setUsers] = useState<TTUser[]>([]);
   useEffect(() => {
-    Promise.all(cat.tt.map((u) => ttCreator(u, cat.id).catch(() => null))).then((rs) => {
-      const ok = rs.filter(Boolean) as { user: TTUser; videos: TTVideo[] }[];
-      setUsers(ok.map((r) => r.user));
-      setVideos(ok.flatMap((r) => r.videos.slice(0, 6)));
+    let cancelled = false;
+    setVideos(null);
+    setUsers([]);
+    const accUsers: TTUser[] = [];
+    const accVideos: TTVideo[] = [];
+    const seenV = new Set<string>();
+    Promise.all(
+      cat.tt.map((u) =>
+        ttCreator(u, cat.id)
+          .then((r) => {
+            if (cancelled) return;
+            accUsers.push(r.user);
+            for (const v of r.videos.slice(0, 6)) {
+              if (!seenV.has(v.id)) {
+                seenV.add(v.id);
+                accVideos.push(v);
+              }
+            }
+            setUsers([...accUsers]);
+            setVideos([...accVideos]);
+          })
+          .catch(() => {})
+      )
+    ).finally(() => {
+      if (!cancelled && accVideos.length === 0) setVideos([]);
     });
+    return () => {
+      cancelled = true;
+    };
   }, [cat]);
   return (
     <div className="flex h-full flex-col">

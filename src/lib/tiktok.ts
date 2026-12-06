@@ -1,4 +1,16 @@
-import { DESKTOP_UA, getJson, getText, hasNativeTTBridge, isNative, lang, nativeTTBridgeSearch, onClearMemoryCache, requestRaw } from "./http";
+import {
+  DESKTOP_UA,
+  getJson,
+  getText,
+  hasNativeTTBridge,
+  isNative,
+  lang,
+  nativeTTBridgeFetchJson,
+  nativeTTBridgeSearch,
+  onClearMemoryCache,
+  requestRaw,
+  warmNativeTTBridge,
+} from "./http";
 import { signTikTokQuery } from "./tiktokSign";
 import { CATS, catById } from "./cats";
 import { pickCategory } from "./store";
@@ -6,10 +18,10 @@ import { pick, shuffle } from "./format";
 import { DEMO_TT } from "./demo";
 
 /**
- * TikTok 电脑网页版数据与搜索引擎（国际网络直连 www.tiktok.com，免登录，仅驻留内存）：
- *  - 搜索：电脑网页版 /api/search/general/full/、/api/search/item/full/、/api/search/user/full/、/api/search/general/preview/
- *  - 兜底：Android 离屏桌面版 Chromium WebView 桥接（拦截官网搜索页真实请求与 DOM）+ 公开内嵌页 /embed/tag/、/embed/v2/、/embed/@用户
- *  - 推荐与主页：/embed/@用户名、/foryou、/@用户、/@用户/video/ID
+ * TikTok 电脑网页版极速数据与搜索引擎（国际网络直连 www.tiktok.com，免登录，仅驻留内存）：
+ *  - 极速会话：单轮并行轻量握手（免下载 MB 级网页 HTML）+ 自适应熔断器
+ *  - 双路竞速：预热离屏桌面版 WebView 同源 fetchJson 与签名原生 HTTP 并行竞速，先到先得
+ *  - 流式渐进返回（onPartial）：首个数据源到达即刻渲染，后台无感补全与预解析免 Cookie MP4 直链
  */
 
 export interface TTVideo {
@@ -21,7 +33,7 @@ export interface TTVideo {
   desc: string;
   cover?: string;
   play?: string;
-  /** true 表示来自 embed CDN，无需 Cookie 即可直接 <video> 播放 */
+  /** true 表示来自 embed CDN，无需 Cookie 即可直接 <video> 秒播 */
   directPlay?: boolean;
   plays?: number;
   likes?: number;
@@ -69,6 +81,8 @@ export interface TTSearchOptions {
   searchId?: string;
   sort?: TTSearchSort;
   publishTime?: TTSearchPublishTime;
+  /** 流式回调：最快的数据源一返回即推送局部结果，无需等待最慢请求 */
+  onPartial?: (partial: TTSearchResult) => void;
 }
 
 export interface TTSearchResult {
@@ -84,7 +98,20 @@ const ORIGIN = "https://www.tiktok.com";
 const APP_ID = 1988;
 
 const creatorCache = new Map<string, { t: number; v: TTCreator }>();
+const creatorInflight = new Map<string, Promise<TTCreator>>();
 const videoCache = new Map<string, { t: number; v: TTVideo }>();
+const videoInflight = new Map<string, Promise<TTVideo | null>>();
+const searchCache = new Map<string, { t: number; v: TTSearchResult }>();
+const challengeIdCache = new Map<string, string>();
+
+function setBounded<K, V>(map: Map<K, V>, key: K, val: V, max: number) {
+  if (map.has(key)) map.delete(key);
+  if (map.size >= max) {
+    const first = map.keys().next().value;
+    if (first !== undefined) map.delete(first);
+  }
+  map.set(key, val);
+}
 
 function toNum(v: unknown): number | undefined {
   if (typeof v === "number" && Number.isFinite(v)) return v;
@@ -141,7 +168,7 @@ export function formatTTDuration(sec?: number): string {
   return `${m}:${String(r).padStart(2, "0")}`;
 }
 
-/** 扫描并提取 HTML 中指定 script 标签的 JSON 对象（兼容多次出现同名标识符） */
+/** 扫描并提取 HTML 中指定 script 标签的 JSON 对象 */
 function extractScriptJson(html: string, id: string): any {
   let from = 0;
   while (from < html.length) {
@@ -167,7 +194,7 @@ function extractScriptJson(html: string, id: string): any {
   return JSON.parse(m[1]);
 }
 
-// ── 电脑网页版匿名会话管理（仅存内存） ──────────────────────────────────────────
+// ── 电脑网页版极速匿名会话管理（单轮并行握手，不阻塞下载大体积 HTML） ────────────
 interface TTSession {
   cookies: Record<string, string>;
   webId: string;
@@ -180,17 +207,28 @@ interface TTSession {
 
 let currentSession: TTSession | null = null;
 let sessionInflight: Promise<TTSession> | null = null;
+let httpApiFailStreak = 0;
+let httpApiCircuitUntil = 0;
+let warmedOnce = false;
 
 onClearMemoryCache(() => {
   currentSession = null;
   sessionInflight = null;
+  httpApiFailStreak = 0;
+  httpApiCircuitUntil = 0;
+  warmedOnce = false;
   creatorCache.clear();
+  creatorInflight.clear();
   videoCache.clear();
+  videoInflight.clear();
+  searchCache.clear();
+  challengeIdCache.clear();
+  prewarmedCreators.length = 0;
 });
 
 function randomWebId(): string {
-  let id = "7";
-  for (let i = 0; i < 18; i++) id += String(Math.floor(Math.random() * 10));
+  let id = "74";
+  for (let i = 0; i < 17; i++) id += String(Math.floor(Math.random() * 10));
   return id;
 }
 
@@ -207,22 +245,6 @@ function mergeCookies(jar: Record<string, string>, list: Array<[string, string]>
   }
 }
 
-function parseAppContext(html: string): { wid?: string; region?: string; csrfToken?: string; abTestVersions?: string } {
-  try {
-    const d = extractScriptJson(html, "__UNIVERSAL_DATA_FOR_REHYDRATION__");
-    const ctx = d?.__DEFAULT_SCOPE__?.["webapp.app-context"];
-    if (!ctx || typeof ctx !== "object") return {};
-    return {
-      wid: typeof ctx.wid === "string" && ctx.wid ? ctx.wid : undefined,
-      region: typeof ctx.region === "string" && ctx.region ? ctx.region : undefined,
-      csrfToken: typeof ctx.csrfToken === "string" && ctx.csrfToken ? ctx.csrfToken : undefined,
-      abTestVersions: typeof ctx.abTestVersion?.versionName === "string" ? ctx.abTestVersion.versionName : undefined,
-    };
-  } catch {
-    return {};
-  }
-}
-
 async function getTTSession(forceNew = false): Promise<TTSession> {
   const targetRegion = lang.gl || "US";
   if (!forceNew && currentSession && Date.now() < currentSession.expiresAt && currentSession.region === targetRegion) {
@@ -233,12 +255,24 @@ async function getTTSession(forceNew = false): Promise<TTSession> {
   const task = (async (): Promise<TTSession> => {
     const cookies: Record<string, string> = {};
     const region = targetRegion;
+    const webId = randomWebId();
 
-    // 1. 注册匿名设备获取 ttwid Cookie
-    try {
-      const reg = await requestRaw({
+    const bootParams = new URLSearchParams({
+      aid: String(APP_ID),
+      count: "1",
+      app_name: "tiktok_web",
+      device_platform: "web_pc",
+      device_id: webId,
+      region,
+      priority_region: region,
+    });
+
+    // 单轮并行获取 ttwid 与 msToken（仅 KB 级响应，2.5s 快速超时，绝不串行下载 MB 级网页）
+    await Promise.allSettled([
+      requestRaw({
         url: `${ORIGIN}/ttwid/union/register/`,
         method: "POST",
+        timeoutMs: 2500,
         headers: {
           "Content-Type": "application/json",
           Accept: "*/*",
@@ -254,71 +288,26 @@ async function getTTSession(forceNew = false): Promise<TTSession> {
           cbUrlProtocol: "https",
           union: true,
         },
-      });
-      mergeCookies(cookies, reg.setCookies);
-    } catch {
-      /* ignore */
-    }
-
-    // 2. 访问电脑网页版公开入口提取 wid 与附加 Cookie
-    let appCtx: { wid?: string; region?: string; csrfToken?: string; abTestVersions?: string } = {};
-    for (const p of ["/explore", "/foryou"]) {
-      try {
-        const page = await requestRaw({
-          url: `${ORIGIN}${p}`,
-          method: "GET",
-          headers: {
-            Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            Referer: `${ORIGIN}/`,
-            ...(Object.keys(cookies).length ? { Cookie: cookieHeaderOf(cookies) } : {}),
-          },
-        });
-        mergeCookies(cookies, page.setCookies);
-        appCtx = parseAppContext(page.text);
-        if (appCtx.wid) break;
-      } catch {
-        /* try next */
-      }
-    }
-
-    const webId = appCtx.wid || randomWebId();
-
-    // 3. 触发一次推荐接口以换取 msToken Cookie
-    if (!cookies.msToken) {
-      try {
-        const bootParams = new URLSearchParams({
-          aid: String(APP_ID),
-          count: "6",
-          app_name: "tiktok_web",
-          device_platform: "web_pc",
-          device_id: webId,
-          region,
-          priority_region: region,
-        });
-        const boot = await requestRaw({
-          url: `${ORIGIN}/api/recommend/item_list/?${bootParams.toString()}`,
-          method: "GET",
-          headers: {
-            Accept: "application/json, text/plain, */*",
-            Referer: `${ORIGIN}/`,
-            Origin: ORIGIN,
-            ...(Object.keys(cookies).length ? { Cookie: cookieHeaderOf(cookies) } : {}),
-          },
-        });
-        mergeCookies(cookies, boot.setCookies);
-      } catch {
-        /* ignore */
-      }
-    }
+      }).then((reg) => mergeCookies(cookies, reg.setCookies)),
+      requestRaw({
+        url: `${ORIGIN}/api/recommend/item_list/?${bootParams.toString()}`,
+        method: "GET",
+        timeoutMs: 2500,
+        headers: {
+          Accept: "application/json, text/plain, */*",
+          Referer: `${ORIGIN}/`,
+          Origin: ORIGIN,
+        },
+      }).then((boot) => mergeCookies(cookies, boot.setCookies)),
+    ]);
 
     const snap: TTSession = {
       cookies,
       webId,
       region,
-      csrfToken: appCtx.csrfToken || cookies.tt_csrf_token,
-      abTestVersions: appCtx.abTestVersions,
+      csrfToken: cookies.tt_csrf_token,
       msToken: cookies.msToken,
-      expiresAt: Date.now() + 10 * 60 * 1000,
+      expiresAt: Date.now() + 20 * 60 * 1000,
     };
     currentSession = snap;
     return snap;
@@ -328,6 +317,25 @@ async function getTTSession(forceNew = false): Promise<TTSession> {
 
   sessionInflight = task;
   return task;
+}
+
+const prewarmedCreators: { id: string; cat: string }[] = [];
+
+/** 进入启动页或 TikTok 时后台静默预热连接、匿名会话、Android 离屏 WebView 及首批偏好创作者 */
+export function warmTikTok(): void {
+  warmNativeTTBridge();
+  if (warmedOnce) return;
+  warmedOnce = true;
+  void getTTSession().catch(() => {});
+  const ids = CATS.map((c) => c.id);
+  for (let i = 0; i < 3; i++) {
+    const cat = pickCategory(ids);
+    const pool = catById(cat)!.tt.filter((x) => !prewarmedCreators.some((p) => p.id === x));
+    if (!pool.length) continue;
+    const u = pick(pool);
+    prewarmedCreators.push({ id: u, cat });
+    void ttCreator(u, cat).catch(() => {});
+  }
 }
 
 function buildCommonPairs(session: TTSession): Array<[string, string]> {
@@ -370,72 +378,136 @@ function buildCommonPairs(session: TTSession): Array<[string, string]> {
   ];
 }
 
-async function ttApiGet(
+function parseValidApiEnvelope(text: string): any {
+  const trimmed = (text || "").trim();
+  if (!trimmed.startsWith("{") || /_wafchallengeid/i.test(trimmed.slice(0, 1200))) {
+    throw new Error("tt non-json");
+  }
+  const data = JSON.parse(trimmed);
+  const keys = Object.keys(data);
+  const emptyEnvelope = keys.length > 0 && keys.every((k) => k === "status_code" || k === "statusCode" || k === "log_pb");
+  if (emptyEnvelope) throw new Error("tt empty envelope");
+  return data;
+}
+
+async function ttHttpSignedGet(
   path: string,
   query: Record<string, string | number | undefined>,
-  opts: { referer?: string; keepEmpty?: string[]; envCode?: number } = {}
+  opts: { referer?: string; keepEmpty?: string[]; envCode?: number; timeoutMs?: number } = {}
 ): Promise<any> {
+  if (Date.now() < httpApiCircuitUntil) throw new Error("tt circuit open");
   const keep = new Set(opts.keepEmpty || []);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const session = await getTTSession(attempt > 0);
-    const pairs = buildCommonPairs(session);
-    for (const [k, v] of Object.entries(query)) {
-      if (v === undefined || v === null) continue;
-      const s = String(v);
-      if (s === "" && !keep.has(k)) continue;
-      pairs.push([k, s]);
-    }
-    if (session.abTestVersions && path.endsWith("item_list/")) {
-      pairs.push(["clientABVersions", session.abTestVersions]);
-    }
-    const signedQuery = signTikTokQuery(pairs, {
-      userAgent: DESKTOP_UA,
-      msToken: session.msToken || "",
-      envCode: opts.envCode,
-    });
-    const headers: Record<string, string> = {
-      Accept: "application/json, text/plain, */*",
-      Origin: ORIGIN,
-      Referer: opts.referer || `${ORIGIN}/`,
-      "sec-ch-ua": '"Chromium";v="131", "Not_A Brand";v="24", "Google Chrome";v="131"',
-      "sec-ch-ua-mobile": "?0",
-      "sec-ch-ua-platform": '"Windows"',
-      "sec-fetch-dest": "empty",
-      "sec-fetch-mode": "cors",
-      "sec-fetch-site": "same-origin",
-    };
-    const ck = cookieHeaderOf(session.cookies);
-    if (ck) headers.Cookie = ck;
-    if (session.csrfToken) headers["x-secsdk-csrf-token"] = session.csrfToken;
+  const session = await getTTSession(false);
+  const pairs = buildCommonPairs(session);
+  for (const [k, v] of Object.entries(query)) {
+    if (v === undefined || v === null) continue;
+    const s = String(v);
+    if (s === "" && !keep.has(k)) continue;
+    pairs.push([k, s]);
+  }
+  const signedQuery = signTikTokQuery(pairs, {
+    userAgent: DESKTOP_UA,
+    msToken: session.msToken || "",
+    envCode: opts.envCode,
+  });
+  const headers: Record<string, string> = {
+    Accept: "application/json, text/plain, */*",
+    Origin: ORIGIN,
+    Referer: opts.referer || `${ORIGIN}/`,
+    "sec-ch-ua": '"Chromium";v="131", "Not_A Brand";v="24", "Google Chrome";v="131"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+    "sec-fetch-dest": "empty",
+    "sec-fetch-mode": "cors",
+    "sec-fetch-site": "same-origin",
+  };
+  const ck = cookieHeaderOf(session.cookies);
+  if (ck) headers.Cookie = ck;
+  if (session.csrfToken) headers["x-secsdk-csrf-token"] = session.csrfToken;
 
+  try {
     const res = await requestRaw({
       url: `${ORIGIN}${path}?${signedQuery}`,
       method: "GET",
       headers,
+      timeoutMs: opts.timeoutMs ?? 3800,
     });
     if (res.setCookies.length) {
       mergeCookies(session.cookies, res.setCookies);
       if (session.cookies.msToken) session.msToken = session.cookies.msToken;
     }
-    if (!res.text || res.status >= 400 || /_wafchallengeid/i.test(res.text.slice(0, 1500))) {
-      if (attempt === 0) continue;
-      throw new Error("tt api blocked");
-    }
-    const trimmed = res.text.trim();
-    if (!trimmed.startsWith("{")) {
-      if (attempt === 0) continue;
-      throw new Error("tt non-json");
-    }
-    const data = JSON.parse(trimmed);
-    const keys = Object.keys(data);
-    const emptyEnvelope = keys.length > 0 && keys.every((k) => k === "status_code" || k === "statusCode" || k === "log_pb");
-    if (emptyEnvelope) {
-      if (attempt === 0) continue;
-      throw new Error("tt empty envelope");
-    }
+    if (!res.text || res.status >= 400) throw new Error("tt status " + res.status);
+    const data = parseValidApiEnvelope(res.text);
+    httpApiFailStreak = 0;
     return data;
+  } catch (e) {
+    httpApiFailStreak++;
+    if (httpApiFailStreak >= 2 && hasNativeTTBridge()) {
+      // 在 Android 内若有原生预热 WebView，连续被风控时开启 3 分钟熔断跳过无效纯 HTTP 等待
+      httpApiCircuitUntil = Date.now() + 3 * 60 * 1000;
+    }
+    throw e;
   }
-  throw new Error("tt api unreachable");
+}
+
+async function ttBridgeDirectGet(
+  path: string,
+  query: Record<string, string | number | undefined>,
+  keepEmpty: string[] = [],
+  timeoutMs = 4200
+): Promise<any> {
+  if (!hasNativeTTBridge()) throw new Error("no bridge");
+  const keep = new Set(keepEmpty);
+  const params = new URLSearchParams();
+  params.set("aid", String(APP_ID));
+  params.set("app_name", "tiktok_web");
+  params.set("device_platform", "web_pc");
+  params.set("app_language", lang.hl.startsWith("zh") ? "zh-Hans" : "en");
+  params.set("region", lang.gl || "US");
+  for (const [k, v] of Object.entries(query)) {
+    if (v === undefined || v === null) continue;
+    const s = String(v);
+    if (s === "" && !keep.has(k)) continue;
+    params.set(k, s);
+  }
+  const raw = await nativeTTBridgeFetchJson(`${ORIGIN}${path}?${params.toString()}`, timeoutMs);
+  if (!raw) throw new Error("empty bridge json");
+  const outer = JSON.parse(raw);
+  if (outer?.kind === "api" && typeof outer.body === "string") {
+    return parseValidApiEnvelope(outer.body);
+  }
+  throw new Error("invalid bridge payload");
+}
+
+function raceFirstSuccess<T>(tasks: Promise<T>[]): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let failed = 0;
+    let lastErr: unknown;
+    for (const p of tasks) {
+      p.then(resolve, (err) => {
+        lastErr = err;
+        failed++;
+        if (failed >= tasks.length) reject(lastErr || new Error("all failed"));
+      });
+    }
+  });
+}
+
+/** 双路并行竞速请求电脑网页版 API：预热 WebView 同源 fetch 与签名 HTTP 谁先成功用谁 */
+async function ttApiGet(
+  path: string,
+  query: Record<string, string | number | undefined>,
+  opts: { referer?: string; keepEmpty?: string[]; envCode?: number; timeoutMs?: number } = {}
+): Promise<any> {
+  const racers: Promise<any>[] = [];
+  if (hasNativeTTBridge()) {
+    racers.push(ttBridgeDirectGet(path, query, opts.keepEmpty, opts.timeoutMs ?? 4200));
+  }
+  if (Date.now() >= httpApiCircuitUntil || !hasNativeTTBridge()) {
+    racers.push(ttHttpSignedGet(path, query, opts));
+  }
+  if (racers.length === 1) return racers[0];
+  return raceFirstSuccess(racers);
 }
 
 // ── 通用数据映射（兼容驼峰与下划线两种网页版字段格式） ─────────────────────────
@@ -557,7 +629,6 @@ function collectHashtagsFromVideos(videos: TTVideo[], seed: TTHashtag[] = []): T
       const name = m[1];
       const k = name.toLowerCase();
       if (k === "fyp" || k === "foryou" || k === "foryoupage" || k === "viral") {
-        // 保留真实细分标签优先权，通用标签权重降低
         const cur = map.get(k);
         if (!cur) map.set(k, { tag: { name }, score: 0.3 });
         continue;
@@ -573,12 +644,12 @@ function collectHashtagsFromVideos(videos: TTVideo[], seed: TTHashtag[] = []): T
     .slice(0, 20);
 }
 
-// ── 创作者与单视频解析 ─────────────────────────────────────────────────────────
+// ── 创作者与单视频解析（含并发去重与直链预解析） ──────────────────────────────
 export async function ttUserProfile(uniqueId: string): Promise<TTUser | null> {
   const clean = uniqueId.trim().replace(/^@/, "");
   if (!clean) return null;
   try {
-    const html = await getText(`${ORIGIN}/@${encodeURIComponent(clean)}`);
+    const html = await getText(`${ORIGIN}/@${encodeURIComponent(clean)}`, undefined, 4800);
     const d = extractScriptJson(html, "__UNIVERSAL_DATA_FOR_REHYDRATION__");
     const info = d?.__DEFAULT_SCOPE__?.["webapp.user-detail"]?.userInfo;
     if (info?.user) return mapUser({ userInfo: info });
@@ -589,7 +660,7 @@ export async function ttUserProfile(uniqueId: string): Promise<TTUser | null> {
     const d = await ttApiGet(
       "/api/user/detail/",
       { uniqueId: clean, secUid: "", from_page: "user" },
-      { referer: `${ORIGIN}/@${encodeURIComponent(clean)}`, keepEmpty: ["secUid", "uniqueId"] }
+      { referer: `${ORIGIN}/@${encodeURIComponent(clean)}`, keepEmpty: ["secUid", "uniqueId"], timeoutMs: 3500 }
     );
     if (d?.userInfo?.user) return mapUser(d);
   } catch {
@@ -604,130 +675,166 @@ export async function ttCreator(uniqueId: string, cat?: string): Promise<TTCreat
   const hit = creatorCache.get(key);
   if (hit && Date.now() - hit.t < 15 * 60 * 1000) return hit.v;
 
-  try {
-    const html = await getText(`${ORIGIN}/embed/@${encodeURIComponent(clean)}`);
-    const d = extractScriptJson(html, "__FRONTITY_CONNECT_STATE__");
-    const entry: any = Object.values(d.source?.data || {}).find((e: any) => e && (e.userInfo || e.videoList));
-    const ui = entry?.userInfo;
-    if (ui && ui.uniqueId) {
-      const user: TTUser = {
-        id: ui.uniqueId,
-        nick: ui.nickname || ui.uniqueId,
-        avatar: ui.avatarThumbUrl,
-        bio: ui.signature,
-        followers: toNum(ui.followerCount),
-        hearts: toNum(ui.heartCount),
-        verified: Boolean(ui.verified),
-      };
-      const videos: TTVideo[] = (entry.videoList || [])
-        .filter((v: any) => v && v.id && !v.privateItem)
-        .map((v: any) => {
-          const item: TTVideo = {
-            id: String(v.id),
-            author: v.authorUniqueId || user.id,
-            nick: user.nick,
-            avatar: user.avatar,
-            verified: user.verified,
-            desc: v.desc || "",
-            cover: v.originCoverUrl || v.coverUrl,
-            play: v.playAddr || undefined,
-            directPlay: Boolean(v.playAddr),
-            plays: toNum(v.playCount),
-            w: toNum(v.width),
-            h: toNum(v.height),
-            cat,
-          };
-          item.createTime = ttVideoTimestamp(item);
-          return item;
-        });
-      const res = { user, videos };
-      if (creatorCache.size > 40) creatorCache.delete(creatorCache.keys().next().value as string);
-      creatorCache.set(key, { t: Date.now(), v: res });
-      return res;
-    }
-  } catch {
-    /* fallback to profile + post list */
-  }
+  const pending = creatorInflight.get(key);
+  if (pending) return pending;
 
-  const profile = await ttUserProfile(clean);
-  if (!profile) throw new Error("no user");
-  let videos: TTVideo[] = [];
-  if (profile.secUid) {
+  const job = (async (): Promise<TTCreator> => {
     try {
-      const list = await ttApiGet(
-        "/api/post/item_list/",
-        {
-          secUid: profile.secUid,
-          cursor: "0",
-          count: 18,
-          coverFormat: "2",
-          needPinnedItemIds: "true",
-          locate_item_id: "",
-          post_item_list_request_type: "0",
-        },
-        { referer: `${ORIGIN}/@${encodeURIComponent(profile.id)}`, keepEmpty: ["locate_item_id"], envCode: 64 }
-      );
-      videos = (list?.itemList || []).map((it: any) => mapItem(it, cat)).filter(Boolean) as TTVideo[];
+      const html = await getText(`${ORIGIN}/embed/@${encodeURIComponent(clean)}`, undefined, 5000);
+      const d = extractScriptJson(html, "__FRONTITY_CONNECT_STATE__");
+      const entry: any = Object.values(d.source?.data || {}).find((e: any) => e && (e.userInfo || e.videoList));
+      const ui = entry?.userInfo;
+      if (ui && ui.uniqueId) {
+        const user: TTUser = {
+          id: ui.uniqueId,
+          nick: ui.nickname || ui.uniqueId,
+          avatar: ui.avatarThumbUrl,
+          bio: ui.signature,
+          followers: toNum(ui.followerCount),
+          hearts: toNum(ui.heartCount),
+          verified: Boolean(ui.verified),
+        };
+        const videos: TTVideo[] = (entry.videoList || [])
+          .filter((v: any) => v && v.id && !v.privateItem)
+          .map((v: any) => {
+            const item: TTVideo = {
+              id: String(v.id),
+              author: v.authorUniqueId || user.id,
+              nick: user.nick,
+              avatar: user.avatar,
+              verified: user.verified,
+              desc: v.desc || "",
+              cover: v.originCoverUrl || v.coverUrl,
+              play: v.playAddr || undefined,
+              directPlay: Boolean(v.playAddr),
+              plays: toNum(v.playCount),
+              w: toNum(v.width),
+              h: toNum(v.height),
+              cat,
+            };
+            item.createTime = ttVideoTimestamp(item);
+            return item;
+          });
+        const res = { user, videos };
+        setBounded(creatorCache, key, { t: Date.now(), v: res }, 60);
+        return res;
+      }
     } catch {
-      /* ignore */
+      /* fallback to profile + post list */
     }
-  }
-  const res = { user: profile, videos };
-  if (creatorCache.size > 40) creatorCache.delete(creatorCache.keys().next().value as string);
-  creatorCache.set(key, { t: Date.now(), v: res });
-  return res;
+
+    const profile = await ttUserProfile(clean);
+    if (!profile) throw new Error("no user");
+    let videos: TTVideo[] = [];
+    if (profile.secUid) {
+      try {
+        const list = await ttApiGet(
+          "/api/post/item_list/",
+          {
+            secUid: profile.secUid,
+            cursor: "0",
+            count: 18,
+            coverFormat: "2",
+            needPinnedItemIds: "true",
+            locate_item_id: "",
+            post_item_list_request_type: "0",
+          },
+          { referer: `${ORIGIN}/@${encodeURIComponent(profile.id)}`, keepEmpty: ["locate_item_id"], envCode: 64, timeoutMs: 3800 }
+        );
+        videos = (list?.itemList || []).map((it: any) => mapItem(it, cat)).filter(Boolean) as TTVideo[];
+      } catch {
+        /* ignore */
+      }
+    }
+    const res = { user: profile, videos };
+    setBounded(creatorCache, key, { t: Date.now(), v: res }, 60);
+    return res;
+  })().finally(() => {
+    creatorInflight.delete(key);
+  });
+
+  creatorInflight.set(key, job);
+  return job;
 }
 
-/** 通过 /embed/v2/<id> 获取免 Cookie 直链 MP4 与完整互动数据 */
+/** 通过 /embed/v2/<id> 获取免 Cookie 秒播 MP4 直链与完整互动数据（带并发去重） */
 export async function ttEmbedVideo(id: string): Promise<TTVideo | null> {
   const vid = String(id).trim();
   if (!/^\d{8,25}$/.test(vid)) return null;
   const hit = videoCache.get(vid);
-  if (hit && Date.now() - hit.t < 15 * 60 * 1000) return hit.v;
+  if (hit && Date.now() - hit.t < 20 * 60 * 1000) return hit.v;
 
-  try {
-    const html = await getText(`${ORIGIN}/embed/v2/${vid}`);
-    const d = extractScriptJson(html, "__FRONTITY_CONNECT_STATE__");
-    const pages = d?.source?.data || {};
-    const page: any = pages[`/embed/v2/${vid}`] || Object.values(pages).find((p: any) => p?.videoData?.itemInfos);
-    const info = page?.videoData?.itemInfos;
-    if (!info) return null;
-    const author = page?.videoData?.authorInfos || {};
-    const music = page?.videoData?.musicInfos || {};
-    const play = urlOf(info.video?.urls);
-    const cover = urlOf(info.coversOrigin) || urlOf(info.covers) || urlOf(info.coversDynamic);
-    const out: TTVideo = {
-      id: String(info.id || vid),
-      author: author.uniqueId || "tiktok",
-      nick: author.nickName || author.uniqueId,
-      avatar: urlOf(author.coversMedium) || urlOf(author.covers),
-      verified: Boolean(author.verified),
-      desc: info.text || "",
-      cover,
-      play,
-      directPlay: Boolean(play),
-      plays: toNum(info.playCount),
-      likes: toNum(info.diggCount),
-      comments: toNum(info.commentCount),
-      shares: toNum(info.shareCount),
-      duration: toNum(info.video?.videoMeta?.duration),
-      createTime: toNum(info.createTime),
-      music: music.musicName || undefined,
-      w: toNum(info.video?.videoMeta?.width),
-      h: toNum(info.video?.videoMeta?.height),
-    };
-    out.createTime = ttVideoTimestamp(out);
-    if (videoCache.size > 50) videoCache.delete(videoCache.keys().next().value as string);
-    videoCache.set(vid, { t: Date.now(), v: out });
-    return out;
-  } catch {
-    return null;
+  const pending = videoInflight.get(vid);
+  if (pending) return pending;
+
+  const job = (async (): Promise<TTVideo | null> => {
+    try {
+      const html = await getText(`${ORIGIN}/embed/v2/${vid}`, undefined, 4500);
+      const d = extractScriptJson(html, "__FRONTITY_CONNECT_STATE__");
+      const pages = d?.source?.data || {};
+      const page: any = pages[`/embed/v2/${vid}`] || Object.values(pages).find((p: any) => p?.videoData?.itemInfos);
+      const info = page?.videoData?.itemInfos;
+      if (!info) return null;
+      const author = page?.videoData?.authorInfos || {};
+      const music = page?.videoData?.musicInfos || {};
+      const play = urlOf(info.video?.urls);
+      const cover = urlOf(info.coversOrigin) || urlOf(info.covers) || urlOf(info.coversDynamic);
+      const out: TTVideo = {
+        id: String(info.id || vid),
+        author: author.uniqueId || "tiktok",
+        nick: author.nickName || author.uniqueId,
+        avatar: urlOf(author.coversMedium) || urlOf(author.covers),
+        verified: Boolean(author.verified),
+        desc: info.text || "",
+        cover,
+        play,
+        directPlay: Boolean(play),
+        plays: toNum(info.playCount),
+        likes: toNum(info.diggCount),
+        comments: toNum(info.commentCount),
+        shares: toNum(info.shareCount),
+        duration: toNum(info.video?.videoMeta?.duration),
+        createTime: toNum(info.createTime),
+        music: music.musicName || undefined,
+        w: toNum(info.video?.videoMeta?.width),
+        h: toNum(info.video?.videoMeta?.height),
+      };
+      out.createTime = ttVideoTimestamp(out);
+      setBounded(videoCache, vid, { t: Date.now(), v: out }, 80);
+      return out;
+    } catch {
+      return null;
+    }
+  })().finally(() => {
+    videoInflight.delete(vid);
+  });
+
+  videoInflight.set(vid, job);
+  return job;
+}
+
+/** 同步读取已缓存的免 Cookie 直链（供播放器 0ms 秒播命中） */
+export function getCachedDirectVideo(id: string): TTVideo | undefined {
+  const hit = videoCache.get(String(id));
+  return hit && Date.now() - hit.t < 20 * 60 * 1000 ? hit.v : undefined;
+}
+
+/** 后台静默预解析前 N 条非直链视频的免 Cookie MP4 地址，点开即秒播 */
+export function prefetchVideoStreams(videos: TTVideo[], count = 4): void {
+  let n = 0;
+  for (const v of videos) {
+    if (n >= count) break;
+    if (v.directPlay && v.play) continue;
+    if (videoCache.has(v.id) || videoInflight.has(v.id)) continue;
+    if (!/^\d{8,25}$/.test(v.id)) continue;
+    n++;
+    void ttEmbedVideo(v.id);
   }
 }
 
-/** 网页版"推荐"页：通常只有少量视频，但能发现新的创作者 */
+/** 网页版"推荐"页：通常只有少量视频，用于后台静默发现新创作者 */
 export async function ttForYouPage(): Promise<TTVideo[]> {
-  const html = await getText(`${ORIGIN}/foryou?t=${Math.floor(Date.now() / 60000)}`);
+  const html = await getText(`${ORIGIN}/foryou?t=${Math.floor(Date.now() / 60000)}`, undefined, 5500);
   const d = extractScriptJson(html, "__UNIVERSAL_DATA_FOR_REHYDRATION__");
   const out: TTVideo[] = [];
   const seen = new Set<any>();
@@ -751,7 +858,7 @@ export async function ttDetail(author: string, id: string): Promise<TTVideo | nu
   if (em?.play) return em;
   try {
     const safeAuthor = author && author !== "tiktok" ? author : "_";
-    const html = await getText(`${ORIGIN}/@${encodeURIComponent(safeAuthor)}/video/${id}`);
+    const html = await getText(`${ORIGIN}/@${encodeURIComponent(safeAuthor)}/video/${id}`, undefined, 4800);
     const d = extractScriptJson(html, "__UNIVERSAL_DATA_FOR_REHYDRATION__");
     const it = d.__DEFAULT_SCOPE__?.["webapp.video-detail"]?.itemInfo?.itemStruct;
     return it ? mapItem(it) : em;
@@ -763,7 +870,7 @@ export async function ttDetail(author: string, id: string): Promise<TTVideo | nu
 export const ttEmbedPlayer = (id: string, muted = false) =>
   `${ORIGIN}/player/v1/${id}?autoplay=1&loop=1&music_info=1&description=0&rel=0&controls=0&progress_bar=1&play_button=0&volume_control=0&fullscreen_button=0&timestamp=0&native_context_menu=0&closed_caption=0&muted=${muted ? 1 : 0}`;
 
-/** 推荐流生成器：按"喜欢类型"的权重挑创作者，抓取并混合 */
+/** 推荐流生成器：支持首包流式秒出（首个创作者返回立即开播，不等待最慢节点或 /foryou 大页面） */
 export class TTFeed {
   private visited = new Set<string>();
   private seen = new Set<string>();
@@ -778,6 +885,13 @@ export class TTFeed {
   private nextCreators(n: number): { id: string; cat: string }[] {
     const ids = CATS.map((c) => c.id);
     const out: { id: string; cat: string }[] = [];
+    while (out.length < n && prewarmedCreators.length > 0) {
+      const pw = prewarmedCreators.shift()!;
+      if (!this.visited.has(pw.id) && !out.some((o) => o.id === pw.id)) {
+        this.visited.add(pw.id);
+        out.push(pw);
+      }
+    }
     let guard = 0;
     while (out.length < n && guard++ < 60) {
       const cat = pickCategory(ids);
@@ -793,58 +907,86 @@ export class TTFeed {
     return out;
   }
 
-  async more(count = 3): Promise<TTVideo[]> {
-    const batch = this.nextCreators(count);
-    const tasks: Promise<TTVideo[]>[] = batch.map((c) =>
-      ttCreator(c.id, c.cat)
-        .then((r) => shuffle(r.videos).slice(0, 5))
-        .catch(() => [])
-    );
-    const disc = this.discovered.splice(0, 1);
-    for (const d of disc)
-      tasks.push(
-        ttCreator(d.id)
-          .then((r) => shuffle(r.videos).slice(0, 4))
-          .catch(() => [])
-      );
-    if (!this.triedForYou) {
-      this.triedForYou = true;
-      tasks.push(
-        ttForYouPage()
-          .then((vs) => {
-            for (const v of vs)
-              if (!this.visited.has(v.author) && !CATS.some((c) => c.tt.includes(v.author))) this.discovered.push({ id: v.author });
-            return vs.filter((v) => v.play);
-          })
-          .catch(() => [])
-      );
-    }
-    const lists = await Promise.all(tasks);
+  private takeFresh(vs: TTVideo[]): TTVideo[] {
     const out: TTVideo[] = [];
-    const max = Math.max(0, ...lists.map((l) => l.length));
-    for (let i = 0; i < max; i++) {
-      for (const l of shuffle(lists)) {
-        const v = l[i];
-        if (v && !this.seen.has(v.id) && !this.hidden.has(v.id)) {
-          this.seen.add(v.id);
-          out.push(v);
-        }
+    for (const v of vs) {
+      if (v && !this.seen.has(v.id) && !this.hidden.has(v.id)) {
+        this.seen.add(v.id);
+        out.push(v);
       }
     }
     return out;
   }
+
+  async more(count = 4, onFirstBatch?: (fast: TTVideo[]) => void): Promise<TTVideo[]> {
+    const batch = this.nextCreators(count);
+    const disc = this.discovered.splice(0, 1);
+
+    // /foryou 仅在后台异步探索新创作者，绝不阻塞首页视频首屏加载
+    if (!this.triedForYou) {
+      this.triedForYou = true;
+      void ttForYouPage()
+        .then((vs) => {
+          for (const v of vs) {
+            if (!this.visited.has(v.author) && !CATS.some((c) => c.tt.includes(v.author))) {
+              this.discovered.push({ id: v.author });
+            }
+          }
+        })
+        .catch(() => {});
+    }
+
+    let firstDelivered = false;
+    const allCollected: TTVideo[][] = [];
+
+    const tasks: Promise<void>[] = [
+      ...batch.map((c) =>
+        ttCreator(c.id, c.cat)
+          .then((r) => {
+            const picked = shuffle(r.videos).slice(0, 5);
+            if (!picked.length) return;
+            if (onFirstBatch && !firstDelivered) {
+              const fast = this.takeFresh(picked.slice(0, 3));
+              if (fast.length) {
+                firstDelivered = true;
+                onFirstBatch(fast);
+              }
+              if (picked.length > 3) allCollected.push(picked.slice(3));
+            } else {
+              allCollected.push(picked);
+            }
+          })
+          .catch(() => {})
+      ),
+      ...disc.map((d) =>
+        ttCreator(d.id)
+          .then((r) => {
+            const picked = shuffle(r.videos).slice(0, 4);
+            if (picked.length) allCollected.push(picked);
+          })
+          .catch(() => {})
+      ),
+    ];
+
+    await Promise.all(tasks);
+
+    const rest: TTVideo[] = [];
+    const max = Math.max(0, ...allCollected.map((l) => l.length));
+    for (let i = 0; i < max; i++) {
+      for (const l of shuffle(allCollected)) {
+        const v = l[i];
+        if (v) {
+          const fresh = this.takeFresh([v]);
+          if (fresh.length) rest.push(fresh[0]);
+        }
+      }
+    }
+    return rest;
+  }
 }
 
-/** 关注页：按创作者最新发布排序（TikTok 视频 ID 随时间递增） */
-export async function ttFollowingFeed(ids: string[]): Promise<TTVideo[]> {
-  const lists = await Promise.all(
-    ids.map((id) =>
-      ttCreator(id)
-        .then((r) => r.videos)
-        .catch(() => [] as TTVideo[])
-    )
-  );
-  return lists.flat().sort((a, b) => {
+function sortByNewestId(list: TTVideo[]): TTVideo[] {
+  return [...list].sort((a, b) => {
     try {
       return BigInt(b.id) > BigInt(a.id) ? 1 : -1;
     } catch {
@@ -853,14 +995,36 @@ export async function ttFollowingFeed(ids: string[]): Promise<TTVideo[]> {
   });
 }
 
-// ── 话题 / 标签页解析（#hashtag） ──────────────────────────────────────────────
-const challengeIdCache = new Map<string, string>();
+/** 关注页：渐进式流式返回，先到的创作者先展示，随后自动按最新发布重排 */
+export async function ttFollowingFeed(ids: string[], onPartial?: (vs: TTVideo[]) => void): Promise<TTVideo[]> {
+  const acc: TTVideo[] = [];
+  const seen = new Set<string>();
+  await Promise.all(
+    ids.map((id) =>
+      ttCreator(id)
+        .then((r) => {
+          let added = false;
+          for (const v of r.videos) {
+            if (!seen.has(v.id)) {
+              seen.add(v.id);
+              acc.push(v);
+              added = true;
+            }
+          }
+          if (added && onPartial) onPartial(sortByNewestId(acc));
+        })
+        .catch(() => {})
+    )
+  );
+  return sortByNewestId(acc);
+}
 
+// ── 话题 / 标签页解析（#hashtag，支持首包秒出） ───────────────────────────────
 async function ttHashtagEmbed(tag: string): Promise<{ info?: TTHashtag; videos: TTVideo[] }> {
   const clean = tag.trim().replace(/^#+/, "").toLowerCase();
   if (!clean || clean.length > 50 || /[/?&]/.test(clean)) return { videos: [] };
   try {
-    const html = await getText(`${ORIGIN}/embed/tag/${encodeURIComponent(clean)}`);
+    const html = await getText(`${ORIGIN}/embed/tag/${encodeURIComponent(clean)}`, undefined, 4800);
     const d = extractScriptJson(html, "__FRONTITY_CONNECT_STATE__");
     const block: any = Object.values(d?.source?.data || {}).find((v: any) => v && typeof v === "object" && (v.videoList || v.embedInfo));
     if (!block || block.isError) return { videos: [] };
@@ -908,7 +1072,8 @@ async function ttHashtagEmbed(tag: string): Promise<{ info?: TTHashtag; videos: 
 
 export async function ttHashtag(
   tagName: string,
-  cursor = "0"
+  cursor = "0",
+  onPartial?: (partial: { info: TTHashtag; videos: TTVideo[] }) => void
 ): Promise<{ info: TTHashtag; videos: TTVideo[]; cursor?: string; hasMore?: boolean }> {
   const clean = tagName.trim().replace(/^#+/, "");
   const key = clean.toLowerCase();
@@ -917,45 +1082,58 @@ export async function ttHashtag(
   let nextCursor: string | undefined;
   let hasMore = false;
 
-  const [embedRes, cid] = await Promise.all([
-    cursor === "0" ? ttHashtagEmbed(clean) : Promise.resolve({ info: undefined, videos: [] as TTVideo[] }),
-    (async () => {
-      if (challengeIdCache.has(key)) return challengeIdCache.get(key);
-      try {
-        const det = await ttApiGet("/api/challenge/detail/", { challengeName: clean }, { referer: `${ORIGIN}/tag/${encodeURIComponent(clean)}` });
-        const parsed = mapHashtag(det);
-        if (parsed) {
-          info = { ...info, ...parsed };
-          if (parsed.id) {
-            challengeIdCache.set(key, parsed.id);
-            return parsed.id;
+  const embedPromise =
+    cursor === "0"
+      ? ttHashtagEmbed(clean).then((em) => {
+          if (em.info) {
+            info = {
+              ...info,
+              id: info.id || em.info.id,
+              views: info.views ?? em.info.views,
+              videoCount: info.videoCount ?? em.info.videoCount,
+              desc: info.desc || em.info.desc,
+            };
           }
+          for (const v of em.videos) byId.set(v.id, v);
+          // embed/tag 通常 ~400ms 即返回且自带直链，立即推送首屏渲染！
+          if (em.videos.length > 0 && onPartial) {
+            onPartial({ info: { ...info }, videos: [...byId.values()] });
+          }
+          return em;
+        })
+      : Promise.resolve({ info: undefined, videos: [] as TTVideo[] });
+
+  const cidPromise = (async () => {
+    if (challengeIdCache.has(key)) return challengeIdCache.get(key);
+    try {
+      const det = await ttApiGet(
+        "/api/challenge/detail/",
+        { challengeName: clean },
+        { referer: `${ORIGIN}/tag/${encodeURIComponent(clean)}`, timeoutMs: 3200 }
+      );
+      const parsed = mapHashtag(det);
+      if (parsed) {
+        info = { ...info, ...parsed };
+        if (parsed.id) {
+          challengeIdCache.set(key, parsed.id);
+          return parsed.id;
         }
-      } catch {
-        /* ignore */
       }
-      return challengeIdCache.get(key);
-    })(),
-  ]);
+    } catch {
+      /* ignore */
+    }
+    return challengeIdCache.get(key);
+  })();
 
-  if (embedRes.info) {
-    info = {
-      ...info,
-      id: info.id || embedRes.info.id,
-      views: info.views ?? embedRes.info.views,
-      videoCount: info.videoCount ?? embedRes.info.videoCount,
-      desc: info.desc || embedRes.info.desc,
-    };
-  }
-  for (const v of embedRes.videos) byId.set(v.id, v);
-
+  const [embedRes, cid] = await Promise.all([embedPromise, cidPromise]);
   const challengeID = cid || embedRes.info?.id;
+
   if (challengeID) {
     try {
       const list = await ttApiGet(
         "/api/challenge/item_list/",
         { challengeID, count: 24, cursor, fromWeb: 1 },
-        { referer: `${ORIGIN}/tag/${encodeURIComponent(clean)}` }
+        { referer: `${ORIGIN}/tag/${encodeURIComponent(clean)}`, timeoutMs: 3600 }
       );
       for (const raw of list?.itemList || list?.item_list || []) {
         const m = mapItem(raw);
@@ -974,9 +1152,8 @@ export async function ttHashtag(
     }
   }
 
-  // Android 桌面版 WebView 兜底
   if (byId.size === 0 && cursor === "0" && hasNativeTTBridge()) {
-    const raw = await nativeTTBridgeSearch(`${ORIGIN}/tag/${encodeURIComponent(clean)}`, "/api/challenge/item_list");
+    const raw = await nativeTTBridgeSearch(`${ORIGIN}/tag/${encodeURIComponent(clean)}`, "/api/challenge/item_list", 5000);
     const parsed = parseBridgePayload(raw);
     for (const v of parsed.videos) if (!byId.has(v.id)) byId.set(v.id, v);
     if (parsed.cursor) {
@@ -985,10 +1162,12 @@ export async function ttHashtag(
     }
   }
 
-  return { info, videos: [...byId.values()], cursor: nextCursor, hasMore };
+  const outVideos = [...byId.values()];
+  prefetchVideoStreams(outVideos, 4);
+  return { info, videos: outVideos, cursor: nextCursor, hasMore };
 }
 
-// ── 搜索响应解析器（兼容 general / item / user 接口与 Android WebView 桥接） ────
+// ── 搜索响应解析器 ────────────────────────────────────────────────────────────
 function parseApiSearchPayload(data: any): TTSearchResult {
   const usersMap = new Map<string, TTUser>();
   const videosMap = new Map<string, TTVideo>();
@@ -1007,7 +1186,6 @@ function parseApiSearchPayload(data: any): TTSearchResult {
     if (t && !tagsMap.has(t.name.toLowerCase())) tagsMap.set(t.name.toLowerCase(), t);
   };
 
-  // /api/search/general/full/ -> data[]
   if (Array.isArray(data?.data)) {
     for (const entry of data.data) {
       if (!entry || typeof entry !== "object") continue;
@@ -1024,7 +1202,6 @@ function parseApiSearchPayload(data: any): TTSearchResult {
     }
   }
 
-  // /api/search/item/full/ -> item_list[]
   if (Array.isArray(data?.item_list)) {
     for (const it of data.item_list) addVid(it);
   }
@@ -1032,7 +1209,6 @@ function parseApiSearchPayload(data: any): TTSearchResult {
     for (const it of data.itemList) addVid(it);
   }
 
-  // /api/search/user/full/ -> user_list[]
   if (Array.isArray(data?.user_list)) {
     for (const u of data.user_list) {
       addUser(u);
@@ -1170,7 +1346,7 @@ function mergeResults(primary: TTSearchResult, extra: Partial<TTSearchResult>): 
   };
 }
 
-// ── 搜索联想建议与热搜词 ────────────────────────────────────────────────────────
+// ── 搜索联想建议与热搜词（支持 0ms 本地秒出 + 流式远端补全） ────────────────────
 const HOT_POOL: { q: string; tag?: "热" | "新" | "荐"; cat: string }[] = [
   { q: "funny cats", tag: "热", cat: "pets" },
   { q: "khaby.lame", tag: "热", cat: "funny" },
@@ -1198,7 +1374,8 @@ export function ttHotSuggestions(likedCats: string[] = []): { q: string; tag?: "
   return [...preferred, ...others];
 }
 
-export async function ttSuggest(q: string): Promise<string[]> {
+/** 0ms 本地即时联想（按键瞬间立即展示，无需等待网络） */
+export function ttLocalSuggest(q: string): string[] {
   const clean = q.trim();
   if (!clean) return [];
   const lower = clean.toLowerCase().replace(/^[@#]/, "");
@@ -1208,26 +1385,9 @@ export async function ttSuggest(q: string): Promise<string[]> {
     if (!t || out.some((x) => x.toLowerCase() === t.toLowerCase())) return;
     out.push(t);
   };
-
-  const [ttPreview, googleSug] = await Promise.all([
-    ttApiGet(
-      "/api/search/general/preview/",
-      { keyword: clean, app_language: lang.hl.startsWith("zh") ? "zh-Hans" : "en" },
-      { referer: `${ORIGIN}/search?q=${encodeURIComponent(clean)}` }
-    )
-      .then((d) => {
-        const list = d?.sug_list || d?.data?.sug_list || [];
-        return Array.isArray(list) ? list.map((x: any) => String(x?.content || x?.word || "")).filter(Boolean) : [];
-      })
-      .catch(() => [] as string[]),
-    getJson(`https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=${lang.hl}&q=${encodeURIComponent(clean)}`)
-      .then((d) => (Array.isArray(d?.[1]) ? (d[1] as string[]).slice(0, 6) : []))
-      .catch(() => [] as string[]),
-  ]);
-
-  for (const s of ttPreview) add(s);
-
-  // 本地快速匹配创作者 / 分类 / 话题
+  for (const h of HOT_POOL) {
+    if (h.q.toLowerCase().includes(lower)) add(h.q);
+  }
   for (const c of CATS) {
     if (c.zh.includes(lower) || c.id.includes(lower)) {
       add(c.zh);
@@ -1238,29 +1398,97 @@ export async function ttSuggest(q: string): Promise<string[]> {
     }
   }
   if (!clean.includes(" ") && lower.length >= 2) add(`#${lower}`);
-  for (const s of googleSug) add(s);
+  return out.slice(0, 8);
+}
 
+export async function ttSuggest(q: string, onPartial?: (list: string[]) => void): Promise<string[]> {
+  const clean = q.trim();
+  if (!clean) return [];
+  const out: string[] = [];
+  const addFront = (items: string[]) => {
+    const merged: string[] = [];
+    const push = (s?: string) => {
+      const t = (s || "").trim();
+      if (!t || merged.some((x) => x.toLowerCase() === t.toLowerCase())) return;
+      merged.push(t);
+    };
+    for (const s of items) push(s);
+    for (const s of out) push(s);
+    out.length = 0;
+    out.push(...merged.slice(0, 10));
+  };
+  const addBack = (items: string[]) => {
+    for (const s of items) {
+      const t = (s || "").trim();
+      if (!t || out.some((x) => x.toLowerCase() === t.toLowerCase())) continue;
+      out.push(t);
+    }
+  };
+
+  addBack(ttLocalSuggest(clean));
+
+  const ttTask = ttApiGet(
+    "/api/search/general/preview/",
+    { keyword: clean, app_language: lang.hl.startsWith("zh") ? "zh-Hans" : "en" },
+    { referer: `${ORIGIN}/search?q=${encodeURIComponent(clean)}`, timeoutMs: 2000 }
+  )
+    .then((d) => {
+      const list = d?.sug_list || d?.data?.sug_list || [];
+      const words = Array.isArray(list) ? list.map((x: any) => String(x?.content || x?.word || "")).filter(Boolean) : [];
+      if (words.length) {
+        addFront(words);
+        onPartial?.([...out].slice(0, 10));
+      }
+    })
+    .catch(() => {});
+
+  const googleTask = getJson(
+    `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=${lang.hl}&q=${encodeURIComponent(clean)}`,
+    undefined,
+    1800
+  )
+    .then((d) => {
+      const words = Array.isArray(d?.[1]) ? (d[1] as string[]).slice(0, 6) : [];
+      if (words.length) {
+        addBack(words);
+        onPartial?.([...out].slice(0, 10));
+      }
+    })
+    .catch(() => {});
+
+  await Promise.all([ttTask, googleTask]);
   return out.slice(0, 10);
 }
 
-// ── 综合搜索 / 视频搜索 / 用户搜索 / 话题搜索 ──────────────────────────────────
+// ── 综合搜索 / 视频搜索 / 用户搜索（多源并行 + 首包流式秒出 + 内存缓存） ────────
 export async function ttSearchGeneral(q: string, opts: TTSearchOptions = {}): Promise<TTSearchResult> {
   const raw = q.trim();
   if (!raw) return { users: [], videos: [], hashtags: [] };
   const isFirstPage = !opts.offset || opts.offset === "0";
+  const cacheKey = `gen|${raw.toLowerCase()}|${opts.offset || "0"}|${opts.sort || "0"}|${opts.publishTime || "0"}`;
+  const cached = searchCache.get(cacheKey);
+  if (cached && Date.now() - cached.t < 10 * 60 * 1000) {
+    opts.onPartial?.(cached.v);
+    prefetchVideoStreams(cached.v.videos, 4);
+    return cached.v;
+  }
 
-  // 1. 支持直接粘贴 TikTok 视频链接或视频 ID
+  // 1. 直接粘贴 TikTok 视频链接或视频 ID 秒解
   if (isFirstPage) {
     const direct = parseDirectVideoInput(raw);
     if (direct) {
       const v = await ttDetail(direct.author || "_", direct.id);
       if (v) {
+        const fastRes: TTSearchResult = { users: [], videos: [v], hashtags: collectHashtagsFromVideos([v]) };
+        opts.onPartial?.(fastRes);
         const cr = v.author && v.author !== "tiktok" ? await ttCreator(v.author).catch(() => null) : null;
-        return {
+        const finalDirect: TTSearchResult = {
           users: cr ? [cr.user] : [],
           videos: cr ? [v, ...cr.videos.filter((x) => x.id !== v.id)] : [v],
           hashtags: collectHashtagsFromVideos([v]),
         };
+        setBounded(searchCache, cacheKey, { t: Date.now(), v: finalDirect }, 40);
+        return finalDirect;
       }
     }
   }
@@ -1272,100 +1500,138 @@ export async function ttSearchGeneral(q: string, opts: TTSearchOptions = {}): Pr
     : /^[a-zA-Z0-9._]{2,28}$/.test(cleanKw)
       ? cleanKw
       : "";
-
   const hasFilter = (opts.sort && opts.sort !== "0") || (opts.publishTime && opts.publishTime !== "0");
 
-  // 2. 并行请求电脑网页版综合搜索 API +（首页时）精准用户名 / 话题内嵌页增强
-  const [apiRes, handleRes, tagRes] = await Promise.all([
-    ttApiGet(
-      "/api/search/general/full/",
-      {
-        keyword: cleanKw,
-        count: 16,
-        offset: opts.offset ?? "0",
-        search_id: opts.searchId,
-        search_source: "normal_search",
-        query_type: "general",
-        is_filter_search: hasFilter ? 1 : 0,
-        sort_type: opts.sort && opts.sort !== "0" ? opts.sort : undefined,
-        publish_time: opts.publishTime && opts.publishTime !== "0" ? opts.publishTime : undefined,
-        from_group: 1,
-      },
-      { referer: `${ORIGIN}/search?q=${encodeURIComponent(cleanKw)}` }
-    )
-      .then(parseApiSearchPayload)
-      .catch(() => null),
-    isFirstPage && handleCandidate ? ttCreator(handleCandidate).catch(() => null) : Promise.resolve(null),
-    isFirstPage && tagCandidate.length >= 2 && tagCandidate.length <= 36
-      ? ttHashtagEmbed(tagCandidate).catch(() => ({ info: undefined, videos: [] as TTVideo[] }))
-      : Promise.resolve({ info: undefined, videos: [] as TTVideo[] }),
-  ]);
+  let acc: TTSearchResult = { users: [], videos: [], hashtags: [] };
+  let gotOfficialApi = false;
 
-  let result: TTSearchResult = apiRes || { users: [], videos: [], hashtags: [] };
+  const emitPartial = () => {
+    if (!opts.onPartial) return;
+    if (acc.videos.length === 0 && acc.users.length === 0) return;
+    opts.onPartial({
+      ...acc,
+      videos: applyVideoFilters(acc.videos, opts.sort, opts.publishTime),
+    });
+    prefetchVideoStreams(acc.videos, 3);
+  };
 
-  // 3. 若签名 API 被拦截且在 Android APK 内，调用离屏桌面版 Chromium WebView 抓取官网搜索页
-  if (result.videos.length === 0 && result.users.length === 0 && isFirstPage && hasNativeTTBridge()) {
-    const params = new URLSearchParams({ q: cleanKw });
-    const bridgeRaw = await nativeTTBridgeSearch(`${ORIGIN}/search?${params.toString()}`, "/api/search/general/full");
-    const bridgeRes = parseBridgePayload(bridgeRaw);
-    result = mergeResults(bridgeRes, result);
-  }
-
-  // 4. 融合精准账号与话题内嵌页结果
-  if (handleRes) {
-    result = mergeResults(
-      raw.startsWith("@") ? { users: [handleRes.user], videos: handleRes.videos, hashtags: [] } : result,
-      { users: [handleRes.user], videos: handleRes.videos }
-    );
-  }
-  if (tagRes.videos.length > 0 || tagRes.info) {
-    result = mergeResults(
-      raw.startsWith("#") ? { users: [], videos: tagRes.videos, hashtags: tagRes.info ? [tagRes.info] : [] } : result,
-      { videos: tagRes.videos, hashtags: tagRes.info ? [tagRes.info] : [] }
-    );
-  }
-
-  // 5. 若仍为空（如关键词对应中文类型名），补充分类创作者池匹配
-  if (isFirstPage && result.videos.length === 0) {
-    const lower = cleanKw.toLowerCase();
-    const cat = CATS.find((c) => c.zh === cleanKw || c.zh.includes(cleanKw) || c.id === lower || c.yt.some((k) => k.includes(lower)));
-    if (cat) {
-      const [catTag, ...catCreators] = await Promise.all([
-        ttHashtagEmbed(cat.id).catch(() => ({ info: undefined, videos: [] as TTVideo[] })),
-        ...cat.tt.slice(0, 4).map((u) => ttCreator(u, cat.id).catch(() => null)),
-      ]);
-      const extraUsers: TTUser[] = [];
-      const extraVideos: TTVideo[] = [...catTag.videos];
-      for (const r of catCreators) {
-        if (r) {
-          extraUsers.push(r.user);
-          extraVideos.push(...r.videos.slice(0, 5));
-        }
+  // 2. 多通道同时并发竞速：谁先返回（~350-500ms）谁先上屏渲染，绝不互相拖慢！
+  const apiPromise = ttApiGet(
+    "/api/search/general/full/",
+    {
+      keyword: cleanKw,
+      count: 16,
+      offset: opts.offset ?? "0",
+      search_id: opts.searchId,
+      search_source: "normal_search",
+      query_type: "general",
+      is_filter_search: hasFilter ? 1 : 0,
+      sort_type: opts.sort && opts.sort !== "0" ? opts.sort : undefined,
+      publish_time: opts.publishTime && opts.publishTime !== "0" ? opts.publishTime : undefined,
+      from_group: 1,
+    },
+    { referer: `${ORIGIN}/search?q=${encodeURIComponent(cleanKw)}`, timeoutMs: 4000 }
+  )
+    .then((d) => {
+      const parsed = parseApiSearchPayload(d);
+      if (parsed.videos.length > 0 || parsed.users.length > 0) {
+        gotOfficialApi = true;
+        acc = mergeResults(parsed, acc);
+        emitPartial();
       }
-      result = mergeResults(result, {
-        users: extraUsers,
-        videos: extraVideos,
-        hashtags: catTag.info ? [catTag.info] : [{ name: cat.id }],
-      });
-    }
+    })
+    .catch(() => {});
+
+  const handlePromise =
+    isFirstPage && handleCandidate
+      ? ttCreator(handleCandidate)
+          .then((cr) => {
+            const chunk = { users: [cr.user], videos: cr.videos, hashtags: [] };
+            acc = raw.startsWith("@") ? mergeResults(chunk, acc) : mergeResults(acc, chunk);
+            emitPartial();
+          })
+          .catch(() => {})
+      : Promise.resolve();
+
+  const tagPromise =
+    isFirstPage && tagCandidate.length >= 2 && tagCandidate.length <= 36
+      ? ttHashtagEmbed(tagCandidate)
+          .then((tr) => {
+            if (tr.videos.length > 0 || tr.info) {
+              const chunk = { users: [], videos: tr.videos, hashtags: tr.info ? [tr.info] : [] };
+              acc = raw.startsWith("#") ? mergeResults(chunk, acc) : mergeResults(acc, chunk);
+              emitPartial();
+            }
+          })
+          .catch(() => {})
+      : Promise.resolve();
+
+  // 若输入命中分类词，同步并行拉取前 3 个头部创作者（无需等失败后再串行兜底！）
+  const lower = cleanKw.toLowerCase();
+  const matchedCat = isFirstPage
+    ? CATS.find((c) => c.zh === cleanKw || c.zh.includes(cleanKw) || c.id === lower || c.yt.some((k) => k.toLowerCase() === lower))
+    : undefined;
+  const catPromise = matchedCat
+    ? Promise.all([
+        ttHashtagEmbed(matchedCat.id)
+          .then((ct) => {
+            if (ct.videos.length) {
+              acc = mergeResults(acc, { videos: ct.videos, hashtags: ct.info ? [ct.info] : [{ name: matchedCat.id }] });
+              emitPartial();
+            }
+          })
+          .catch(() => {}),
+        ...matchedCat.tt.slice(0, 3).map((u) =>
+          ttCreator(u, matchedCat.id)
+            .then((r) => {
+              acc = mergeResults(acc, { users: [r.user], videos: r.videos.slice(0, 5) });
+              emitPartial();
+            })
+            .catch(() => {})
+        ),
+      ]).then(() => {})
+    : Promise.resolve();
+
+  await Promise.all([apiPromise, handlePromise, tagPromise, catPromise]);
+
+  // 3. 若预热 fetchJson 与公开页均未命中（例如生僻多词短语且 WebView 尚未热身完毕），走页面搜索桥接兜底
+  if (!gotOfficialApi && acc.videos.length === 0 && acc.users.length === 0 && isFirstPage && hasNativeTTBridge()) {
+    const params = new URLSearchParams({ q: cleanKw });
+    const bridgeRaw = await nativeTTBridgeSearch(`${ORIGIN}/search?${params.toString()}`, "/api/search/general/full", 5500);
+    const bridgeRes = parseBridgePayload(bridgeRaw);
+    acc = mergeResults(bridgeRes, acc);
   }
 
-  // 6. 仅在普通浏览器离线/跨域预览环境且完全无结果时展示演示数据（APK 内绝不使用）
-  if (!isNative && isFirstPage && result.videos.length === 0 && result.users.length === 0 && typeof window !== "undefined") {
-    result = {
+  // 4. 仅在普通浏览器离线/跨域预览环境且完全无结果时展示演示数据（APK 内绝不使用）
+  if (!isNative && isFirstPage && acc.videos.length === 0 && acc.users.length === 0 && typeof window !== "undefined") {
+    acc = {
       users: [{ id: "demo.creator", nick: "TikTok 演示账号", followers: 1280000, hearts: 9600000, bio: "打包 APK 后在国际网络下将展示真实 TikTok 电脑网页版搜索结果", verified: true }],
       videos: DEMO_TT,
       hashtags: [{ name: cleanKw.replace(/\s+/g, ""), views: 12500000 }],
     };
   }
 
-  result.videos = applyVideoFilters(result.videos, opts.sort, opts.publishTime);
-  return result;
+  acc = {
+    ...acc,
+    videos: applyVideoFilters(acc.videos, opts.sort, opts.publishTime),
+  };
+  if (acc.videos.length > 0 || acc.users.length > 0) {
+    setBounded(searchCache, cacheKey, { t: Date.now(), v: acc }, 40);
+    prefetchVideoStreams(acc.videos, 4);
+  }
+  return acc;
 }
 
 export async function ttSearchVideos(q: string, opts: TTSearchOptions = {}): Promise<TTSearchResult> {
   const cleanKw = q.trim().replace(/^[@#]+/, "").trim();
   if (!cleanKw) return { users: [], videos: [], hashtags: [] };
+  const cacheKey = `vid|${cleanKw.toLowerCase()}|${opts.offset || "0"}|${opts.sort || "0"}|${opts.publishTime || "0"}`;
+  const cached = searchCache.get(cacheKey);
+  if (cached && Date.now() - cached.t < 10 * 60 * 1000) {
+    opts.onPartial?.(cached.v);
+    return cached.v;
+  }
+
   const isFirstPage = !opts.offset || opts.offset === "0";
   const hasFilter = (opts.sort && opts.sort !== "0") || (opts.publishTime && opts.publishTime !== "0");
 
@@ -1382,11 +1648,13 @@ export async function ttSearchVideos(q: string, opts: TTSearchOptions = {}): Pro
         sort_type: opts.sort && opts.sort !== "0" ? opts.sort : undefined,
         publish_time: opts.publishTime && opts.publishTime !== "0" ? opts.publishTime : undefined,
       },
-      { referer: `${ORIGIN}/search/video?q=${encodeURIComponent(cleanKw)}` }
+      { referer: `${ORIGIN}/search/video?q=${encodeURIComponent(cleanKw)}`, timeoutMs: 4000 }
     );
     const parsed = parseApiSearchPayload(d);
     if (parsed.videos.length > 0) {
       parsed.videos = applyVideoFilters(parsed.videos, opts.sort, opts.publishTime);
+      setBounded(searchCache, cacheKey, { t: Date.now(), v: parsed }, 40);
+      prefetchVideoStreams(parsed.videos, 4);
       return parsed;
     }
   } catch {
@@ -1394,10 +1662,12 @@ export async function ttSearchVideos(q: string, opts: TTSearchOptions = {}): Pro
   }
 
   if (isFirstPage && hasNativeTTBridge()) {
-    const raw = await nativeTTBridgeSearch(`${ORIGIN}/search/video?q=${encodeURIComponent(cleanKw)}`, "/api/search/item/full");
+    const raw = await nativeTTBridgeSearch(`${ORIGIN}/search/video?q=${encodeURIComponent(cleanKw)}`, "/api/search/item/full", 5200);
     const parsed = parseBridgePayload(raw);
     if (parsed.videos.length > 0) {
       parsed.videos = applyVideoFilters(parsed.videos, opts.sort, opts.publishTime);
+      setBounded(searchCache, cacheKey, { t: Date.now(), v: parsed }, 40);
+      prefetchVideoStreams(parsed.videos, 4);
       return parsed;
     }
   }
@@ -1407,42 +1677,58 @@ export async function ttSearchVideos(q: string, opts: TTSearchOptions = {}): Pro
 
 export async function ttSearchUsers(
   q: string,
-  opts: { cursor?: string; searchId?: string } = {}
+  opts: { cursor?: string; searchId?: string; onPartial?: (users: TTUser[]) => void } = {}
 ): Promise<{ users: TTUser[]; cursor?: string; searchId?: string; hasMore?: boolean }> {
   const cleanKw = q.trim().replace(/^@+/, "").trim();
   if (!cleanKw) return { users: [] };
   const isFirst = !opts.cursor || opts.cursor === "0";
+  const map = new Map<string, TTUser>();
+  let cursor: string | undefined;
+  let searchId: string | undefined;
+  let hasMore: boolean | undefined;
 
-  const [apiRes, exactUser] = await Promise.all([
-    ttApiGet(
-      "/api/search/user/full/",
-      {
-        keyword: cleanKw,
-        count: 16,
-        cursor: opts.cursor ?? "0",
-        search_id: opts.searchId,
-        search_source: "normal_search",
-      },
-      { referer: `${ORIGIN}/search/user?q=${encodeURIComponent(cleanKw)}` }
-    )
-      .then(parseApiSearchPayload)
-      .catch(() => null),
+  const exactPromise =
     isFirst && /^[a-zA-Z0-9._]{2,28}$/.test(cleanKw)
       ? ttCreator(cleanKw)
           .then((r) => r.user)
           .catch(() => ttUserProfile(cleanKw))
-      : Promise.resolve(null),
-  ]);
+          .then((u) => {
+            if (u) {
+              map.set(u.id.toLowerCase(), u);
+              opts.onPartial?.([...map.values()]);
+            }
+          })
+          .catch(() => {})
+      : Promise.resolve();
 
-  const map = new Map<string, TTUser>();
-  if (exactUser) map.set(exactUser.id.toLowerCase(), exactUser);
-  for (const u of apiRes?.users || []) {
-    const k = u.id.toLowerCase();
-    if (!map.has(k)) map.set(k, u);
-  }
+  const apiPromise = ttApiGet(
+    "/api/search/user/full/",
+    {
+      keyword: cleanKw,
+      count: 16,
+      cursor: opts.cursor ?? "0",
+      search_id: opts.searchId,
+      search_source: "normal_search",
+    },
+    { referer: `${ORIGIN}/search/user?q=${encodeURIComponent(cleanKw)}`, timeoutMs: 4000 }
+  )
+    .then((d) => {
+      const parsed = parseApiSearchPayload(d);
+      for (const u of parsed.users) {
+        const k = u.id.toLowerCase();
+        if (!map.has(k)) map.set(k, u);
+      }
+      cursor = parsed.cursor;
+      searchId = parsed.searchId;
+      hasMore = parsed.hasMore;
+      if (map.size > 0) opts.onPartial?.([...map.values()]);
+    })
+    .catch(() => {});
+
+  await Promise.all([exactPromise, apiPromise]);
 
   if (map.size === 0 && isFirst && hasNativeTTBridge()) {
-    const raw = await nativeTTBridgeSearch(`${ORIGIN}/search/user?q=${encodeURIComponent(cleanKw)}`, "/api/search/user/full");
+    const raw = await nativeTTBridgeSearch(`${ORIGIN}/search/user?q=${encodeURIComponent(cleanKw)}`, "/api/search/user/full", 5200);
     for (const u of parseBridgePayload(raw).users) {
       const k = u.id.toLowerCase();
       if (!map.has(k)) map.set(k, u);
@@ -1462,9 +1748,9 @@ export async function ttSearchUsers(
 
   return {
     users: [...map.values()],
-    cursor: apiRes?.cursor,
-    searchId: apiRes?.searchId,
-    hasMore: apiRes?.hasMore,
+    cursor,
+    searchId,
+    hasMore,
   };
 }
 
