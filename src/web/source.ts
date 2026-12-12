@@ -184,7 +184,7 @@ async function resolveFreshVideo(site: Site, video: Video, signal: AbortSignal):
   const { id } = video;
   if (!validId(site, id)) throw new Error("Invalid video ID");
   const url = videoUrl(site, id);
-  try {
+  const api = async () => {
     let detail: Video | undefined;
     if (site === "bili") detail = await biliVideo(video, signal);
     else {
@@ -192,19 +192,32 @@ async function resolveFreshVideo(site: Site, video: Video, signal: AbortSignal):
         : JSON.parse(await request(site, `${ORIGIN.douyin}/aweme/v1/web/aweme/detail/?${dyParams}&aweme_id=${id}`, signal));
       detail = parsePayload(site, raw, id)[0];
     }
-    if (detail?.sources?.length) return mergeVideos([detail], [video])[0];
-  } catch { /* fall back to the actual desktop document */ }
-  if (isNative) {
-    try {
-      const html = await request(site, url, signal);
-      const match = parseDesktopHtml(site, html, id).find((v) => v.id === id && v.sources?.length);
-      if (match) return mergeVideos([match], [video])[0];
-    } catch { /* JS-only document */ }
+    if (!detail?.sources?.length) throw new Error("No API stream");
+    return mergeVideos([detail], [video])[0];
+  };
+  const desktop = async () => {
+    const result = await renderPage(site, url, signal, 1, id);
+    const match = result.videos.find((v) => v.id === id && v.sources?.length);
+    if (!match) throw new Error("No desktop stream");
+    return mergeVideos([match], [video])[0];
+  };
+  if (isNative && site !== "bili") {
+    // The unsigned guest API may be rejected. Start the real desktop page immediately,
+    // rather than waiting through API + HTML timeouts before attempting page execution.
+    return new Promise<Video>((resolve, reject) => {
+      let failed = 0;
+      for (const task of [api(), desktop()]) task.then(resolve, () => {
+        if (++failed === 2) reject(new Error("No playable public stream"));
+      });
+    });
   }
-  const result = await renderPage(site, url, signal, 1, id);
-  const match = result.videos.find((v) => v.id === id && v.sources?.length);
-  if (match) return mergeVideos([match], [video])[0];
-  throw new Error("No playable public stream");
+  try { return await api(); } catch { check(signal); }
+  try {
+    const html = await request(site, url, signal);
+    const match = parseDesktopHtml(site, html, id).find((v) => v.sources?.length);
+    if (match) return mergeVideos([match], [video])[0];
+  } catch { check(signal); }
+  return desktop();
 }
 
 export function playerUrl(site: Site, raw: string | undefined, audio = false) {

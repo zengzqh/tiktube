@@ -610,8 +610,15 @@ public class MainActivity extends BridgeActivity {
                     conn.setRequestProperty("Sec-Fetch-Mode", "no-cors");
                     conn.setRequestProperty("Sec-Fetch-Site", "same-site");
                 }
-                if (!cookieHeader.isEmpty()) {
-                    conn.setRequestProperty("Cookie", cookieHeader);
+                // Use only cookies scoped to this exact destination, never TikTok's jar
+                // or the desktop origin's cookies on a third-party CDN.
+                String scopedCookies = cookieHeader;
+                if (site != null) {
+                    try { scopedCookies = CookieManager.getInstance().getCookie(current); }
+                    catch (Exception ignored) { scopedCookies = ""; }
+                }
+                if (scopedCookies != null && !scopedCookies.isEmpty()) {
+                    conn.setRequestProperty("Cookie", scopedCookies);
                 }
                 if (clientRange != null && !clientRange.isEmpty()) {
                     conn.setRequestProperty("Range", clientRange);

@@ -44,6 +44,7 @@ assert.equal(channelLink("douyin", "https://evil.test/channel/music"), undefined
 assert.equal(videoId("bili", "BV1234567890"), "BV1234567890");
 const dy = { aweme_id: "123456789012345", desc: "hi", author: { nickname: "a" }, video: { duration: 12000, play_addr: { url_list: ["https://v.douyinvod.com/video.mp4"] } } };
 assert.equal(parsePayload("douyin", { data: [dy] })[0].sources?.length, 1);
+assert.equal(parsePayload("douyin", { awemeId: "123456789012345", desc: "camel", video: { playAddrH264: { urlList: ["https://v.douyinvod.com/h264.mp4"] } } })[0].sources?.[0].src, "https://v.douyinvod.com/h264.mp4");
 assert.equal(parseDesktopHtml("douyin", `<script id="RENDER_DATA">${encodeURIComponent(JSON.stringify(dy))}</script>`)[0].duration, 12);
 assert.equal(parsePayload("kuaishou", { feeds: [{ author: { name: "a" }, photo: { id: "abcdef12", caption: "v", photoUrl: "https://v.kwaivideo.com/v.mp4" } }] })[0].author, "a");
 assert.equal(biliSources({ data: { format: "flv", durl: [{ url: "https://v.bilivideo.com/a.flv" }, { url: "https://v.bilivideo.com/b.flv" }] } }).length, 0);

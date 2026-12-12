@@ -5,13 +5,14 @@ import { Img, Spinner } from "../components/ui";
 import { usePrefs, toggleWebMark } from "../lib/store";
 import { positionOf } from "../lib/progress";
 import { useResume } from "../lib/useResume";
+import { useSnapIndex } from "../lib/useSnapIndex";
 import { useLayer, goBack } from "../lib/nav";
 import { formatClock, openExternal, share } from "../lib/format";
 import { browse, channelsFor, playerUrl, resolveVideo } from "./source";
 import { mergeVideos, SITE_NAME, videoUrl, type Site, type Video, type Channel } from "./model";
 
-function Watch({ site, video, onClose }: { site: Site; video: Video; onClose: () => void }) {
-  useLayer(true, onClose);
+function Watch({ site, video, onClose, immersive = false }: { site: Site; video: Video; onClose: () => void; immersive?: boolean }) {
+  useLayer(!immersive, onClose);
   const p = usePrefs();
   const ref = useRef<HTMLVideoElement>(null);
   const audio = useRef<HTMLAudioElement>(null);
@@ -53,8 +54,10 @@ function Watch({ site, video, onClose }: { site: Site; video: Video; onClose: ()
     else setError(true);
   };
   const item = detail || video;
-  return <div className="absolute inset-0 z-40 flex flex-col overflow-y-auto bg-[#101014]">
+  return <div className={`absolute inset-0 flex flex-col bg-black ${immersive ? "" : "z-40 overflow-y-auto"}`}>
+    {!immersive && <>
     <header className="safe-top flex shrink-0 items-center gap-3 p-3"><button aria-label="返回" onClick={goBack}><ArrowLeft /></button><span>{SITE_NAME[site]} · 播放</span></header>
+    </>}
     <div className={`relative mx-auto w-full bg-black ${site === "bili" ? "aspect-video max-h-[65dvh]" : "min-h-0 flex-1"}`}>
       {src && !error && <video ref={ref} src={src} controls autoPlay playsInline muted={!p.sound} poster={item.cover} onError={fail} className="h-full w-full object-contain" />}
       {audioSrc && <audio ref={audio} src={audioSrc} preload="auto" onError={fail} />}
@@ -65,14 +68,30 @@ function Watch({ site, video, onClose }: { site: Site; video: Video; onClose: ()
         <button onClick={() => openExternal(videoUrl(site, video.id))} className="text-sky-300">打开原网页</button>
       </div>}
     </div>
-    <div className="shrink-0 space-y-3 p-4 safe-bottom">
+    <div className={immersive ? "pointer-events-none absolute inset-x-0 bottom-10 space-y-2 bg-gradient-to-t from-black/85 to-transparent p-4 pr-20" : "shrink-0 space-y-3 p-4 safe-bottom"}>
       <h2 className="line-clamp-2 font-semibold">{item.title || video.id}</h2><p className="text-xs text-white/50">{item.author}</p>
-      <div className="flex gap-2 text-sm">
+      <div className={immersive ? "pointer-events-auto absolute bottom-2 right-2 flex flex-col gap-3 text-xs" : "flex gap-2 text-sm"}>
         <button onClick={() => toggleWebMark(site, item, "favorite")} className={`flex items-center gap-1 rounded-full px-3 py-2 ${saved?.favorite ? "bg-pink-500" : "bg-white/10"}`}><Bookmark size={17} />收藏</button>
         <button onClick={() => toggleWebMark(site, item, "later")} className={`flex items-center gap-1 rounded-full px-3 py-2 ${saved?.later ? "bg-pink-500" : "bg-white/10"}`}><Clock size={17} />稍后再看</button>
         <button aria-label="分享" onClick={() => share(item.title, videoUrl(site, video.id))} className="rounded-full bg-white/10 p-2"><Share2 size={20} /></button>
       </div>
     </div>
+  </div>;
+}
+
+function ShortFeed({ site, videos, onMore, loading }: { site: Site; videos: Video[]; onMore: () => void; loading: boolean }) {
+  const { scroller, idx } = useSnapIndex(0, videos.length);
+  useEffect(() => {
+    if (videos.length && videos.length - idx <= 2 && !loading) onMore();
+  }, [idx, videos.length, loading, onMore]);
+  return <div ref={scroller} aria-label="上下滑动视频流" className="h-full snap-y snap-mandatory overflow-y-auto overscroll-contain bg-black">
+    {videos.map((video, i) => <section key={video.id} className="relative h-full snap-start snap-always overflow-hidden">
+      {i === idx ? <Watch key={video.id} site={site} video={video} immersive onClose={() => {}} /> : Math.abs(i - idx) === 1 ? <>
+        <Img src={video.cover} className="absolute inset-0 h-full w-full object-contain" />
+        {/* Warm only the next available stream's metadata; never resolve a neighbour in the foreground renderer slot. */}
+        {i === idx + 1 && video.sources?.[0] && <video src={playerUrl(site, video.sources[0].src)} preload="metadata" muted playsInline className="hidden" />}
+      </> : null}
+    </section>)}
   </div>;
 }
 
@@ -97,8 +116,12 @@ export function DesktopApp({ site }: { site: Site }) {
       const selected = channelsFor(site, live).find((c) => c.name === channel) || { name: channel };
       const page = await browse(site, selected, query, task.page, task.ctl.signal, task.cursor, setLive);
       if (task !== job.current || task.ctl.signal.aborted) return;
-      setVideos((old) => mergeVideos(old, page.videos).slice(-200));
-      task.page++; task.cursor = page.cursor; task.end = page.cursor === "no_more" || task.page > 6;
+      setVideos((old) => {
+        const merged = mergeVideos(old, page.videos).slice(0, 200);
+        if (merged.length === old.length) task.end = true;
+        return merged;
+      });
+      task.page++; task.cursor = page.cursor; task.end ||= page.cursor === "no_more" || task.page > 6;
     } catch { if (!task.ctl.signal.aborted) setFailed(true); }
     finally { task.busy = false; if (task === job.current) setLoading(false); }
   }, [site, channel, query, live]);
@@ -108,6 +131,7 @@ export function DesktopApp({ site }: { site: Site }) {
     setVideos([]); void more();
     return () => job.current.ctl.abort();
   }, [site, channel, query]);
+  const shortHome = site !== "bili" && tab === "home" && !query;
   const items = tab === "home" ? videos : p.webSaved[site].filter((v) => v[tab]);
   return <div className="absolute inset-0 z-40 flex flex-col bg-[#101014]">
     <header className="safe-top flex shrink-0 items-center gap-3 px-3 py-3">
@@ -120,7 +144,10 @@ export function DesktopApp({ site }: { site: Site }) {
     </header>
     {tab === "home" && <Channels channels={options.map((c) => ({ id: c.name, name: c.name }))} value={channel} onSelect={(id) => { setChannel(id); setQuery(""); setInput(""); }} />}
     {query && tab === "home" && <button className="px-4 py-2 text-left text-xs text-white/60" onClick={() => { setQuery(""); setInput(""); }}>搜索：{query} × 清除</button>}
-    <main className="min-h-0 flex-1 overflow-y-auto" onScroll={(e) => { const el = e.currentTarget; if (tab === "home" && el.scrollHeight - el.scrollTop - el.clientHeight < 500) void more(); }}>
+    {shortHome && videos.length > 0 ? <main className="relative min-h-0 flex-1">
+      <ShortFeed key={`${site}:${channel}`} site={site} videos={videos} onMore={more} loading={loading} />
+      <div className="pointer-events-none absolute left-3 top-2 rounded-full bg-black/40 px-3 py-1 text-xs text-white/70">上下滑动切换视频</div>
+    </main> : <main className="min-h-0 flex-1 overflow-y-auto" onScroll={(e) => { const el = e.currentTarget; if (tab === "home" && el.scrollHeight - el.scrollTop - el.clientHeight < 500) void more(); }}>
       <div className="grid grid-cols-2 gap-3 px-3 pb-4 md:grid-cols-3">
         {items.map((v) => <article key={v.id} className="relative min-w-0 overflow-hidden rounded-xl bg-white/5">
           <button className="w-full text-left" onClick={() => setWatch(v)}>
@@ -135,7 +162,7 @@ export function DesktopApp({ site }: { site: Site }) {
       {loading && tab === "home" && <Spinner />}
       {!loading && !items.length && <div className="px-8 py-14 text-center text-sm text-white/50">{tab !== "home" ? "列表还是空的，在播放页添加收藏或稍后再看。" : "未获取到公开网页内容。请检查网络，或搜索并粘贴完整视频链接。"}</div>}
       {tab === "home" && <button onClick={() => void more()} className="mx-auto mb-6 flex items-center gap-2 rounded-full bg-white/10 px-5 py-2 text-sm" disabled={loading}><RefreshCw size={15} />{failed ? "重试" : "加载更多"}</button>}
-    </main>
+    </main>}
     <nav className="safe-bottom flex shrink-0 border-t border-white/10">
       {(["home", "favorite", "later"] as const).map((t) => { const Icon = t === "home" ? Home : t === "favorite" ? Bookmark : Clock; return <button key={t} onClick={() => setTab(t)} className={`flex flex-1 flex-col items-center gap-1 py-3 text-xs ${tab === t ? "text-pink-400" : "text-white/50"}`}><Icon size={21} />{t === "home" ? "首页" : t === "favorite" ? "收藏" : "稍后再看"}</button>; })}
     </nav>

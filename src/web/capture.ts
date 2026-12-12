@@ -8,6 +8,7 @@ type DesktopWindow = Window & {
   __playinfo__?: unknown;
   __INITIAL_STATE__?: unknown;
   _ROUTER_DATA?: unknown;
+  __INIT_PROPS__?: unknown;
 };
 
 function capture(site: Site, page: DesktopWindow) {
@@ -50,7 +51,7 @@ function capture(site: Site, page: DesktopWindow) {
   };
   const seen = new WeakSet<object>();
   page.__liteRead = (id, number, last) => {
-    for (const value of [page.__APOLLO_STATE__, page.__playinfo__, page.__INITIAL_STATE__, page._ROUTER_DATA]) {
+    for (const value of [page.__APOLLO_STATE__, page.__playinfo__, page.__INITIAL_STATE__, page._ROUTER_DATA, page.__INIT_PROPS__]) {
       if (!value || typeof value !== "object" || seen.has(value)) continue;
       seen.add(value);
       collect(value);
@@ -71,7 +72,7 @@ function capture(site: Site, page: DesktopWindow) {
       return null;
     }
     const items = mergeVideos(videos, cards.videos);
-    if (!last && items.length < 4) return null;
+    if (!last && items.length < 1) return null;
     if (!last && scrolls < number - 1) {
       scrolls++;
       window.scrollTo(0, document.documentElement.scrollHeight);

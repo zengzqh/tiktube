@@ -13,7 +13,7 @@ const array = (v: unknown): any[] => Array.isArray(v) ? v : [];
 function urls(v: any, depth = 0): string[] {
   if (!v || depth > 4) return [];
   if (typeof v === "string") return [v];
-  const values = Array.isArray(v) ? v : [v.url_list, v.urlList, v.UrlList, v.src, v.url, v.baseUrl, v.base_url, v.backupUrl, v.backup_url];
+  const values = Array.isArray(v) ? v : [v.url_list, v.urlList, v.UrlList, v.mainUrl, v.main_url, v.src, v.url, v.baseUrl, v.base_url, v.backupUrl, v.backup_url];
   return values.slice(0, 12).flatMap((x: unknown) => urls(x, depth + 1));
 }
 function mp4(site: Site, ...raw: unknown[]): Source[] {
@@ -25,8 +25,9 @@ function douyin(o: any): Video | undefined {
   if (!validId("douyin", id) || o.is_ads || o.isAds || o.images?.length) return;
   const v = o.video || o.videoInfo || {};
   const rates = array(v.bit_rate || v.bitRateList || v.bitRate).filter((r) => r && !r.is_bytevc1 && !r.is_h265 && !/h265|bytevc/i.test(r.gear_name || r.gearName));
-  const sources = mp4("douyin", v.play_addr_h264, v.play_addr, v.playAddr, v.playApi, v.playUrl,
-    ...rates.slice(0, 5).map((r) => r.play_addr || r.playAddr || r.playApi));
+  const sources = mp4("douyin", v.play_addr_h264, v.playAddrH264,
+    ...rates.sort((a, b) => Number(a.bit_rate || a.bitRate || 0) - Number(b.bit_rate || b.bitRate || 0)).slice(0, 3).map((r) => r.play_addr || r.playAddr || r.playApi),
+    v.play_addr, v.playAddr, v.playApi, v.playUrl);
   return {
     id, title: text(o.desc || o.caption || o.title), author: text(o.author?.nickname || o.authorInfo?.nickname, 50),
     cover: webUrl(urls(v.cover || v.origin_cover || v.originCover || o.cover)[0]),
