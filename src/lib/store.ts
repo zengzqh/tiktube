@@ -26,7 +26,7 @@ export interface TTMini {
   cat?: string;
 }
 export interface Follow {
-  id: string; // tiktok uniqueId 或 youtube handle
+  id: string; // tiktok uniqueId、youtube handle 或 抖音/快手作者 ID/名称
   name: string;
   avatar?: string;
 }
@@ -39,11 +39,14 @@ export interface YTList {
 export interface WebMini {
   id: string;
   author: string;
+  authorId?: string;
   title: string;
   cover?: string;
   duration?: number;
+  cat?: string;
 }
 
+export type ShortWebSite = "douyin" | "kuaishou";
 type WebMark = "favorite" | "later";
 type WebEntry = WebMini & Partial<Record<WebMark, boolean>>;
 
@@ -60,6 +63,14 @@ export interface Prefs {
   ytSpeed: number;
   ytCustomSpeeds: number[];
   webSaved: Record<DesktopSite, WebEntry[]>;
+  webLikes: Record<ShortWebSite, WebMini[]>;
+  webFollows: Record<ShortWebSite, Follow[]>;
+  webHidden: Record<ShortWebSite, string[]>;
+  webSearchHistory: Record<ShortWebSite, string[]>;
+  douyinSpeed: number;
+  douyinCustomSpeeds: number[];
+  kuaishouSpeed: number;
+  kuaishouCustomSpeeds: number[];
   ytHistory: YTMini[];
   ytSubs: Follow[];
   ytDislikes: string[];
@@ -74,7 +85,7 @@ export interface Prefs {
 }
 
 const KEY = "liteview.prefs.v1";
-const CAPS = { ytLikes: 120, ytSaved: 120, ytHistory: 40, ytSubs: 60, ytDislikes: 100, ttLikes: 80, ttFavs: 80, ttLater: 80, ttFollows: 60, ttHidden: 150, ttSearchHistory: 20, customSpeeds: 8, ytLists: 12, listItems: 80, webSaved: 80 };
+const CAPS = { ytLikes: 120, ytSaved: 120, ytHistory: 40, ytSubs: 60, ytDislikes: 100, ttLikes: 80, ttFavs: 80, ttLater: 80, ttFollows: 60, ttHidden: 150, ttSearchHistory: 20, customSpeeds: 8, ytLists: 12, listItems: 80, webSaved: 80, webLikes: 80, webFollows: 60, webHidden: 150, webSearchHistory: 20 };
 
 const defaults: Prefs = {
   onboarded: false,
@@ -89,6 +100,14 @@ const defaults: Prefs = {
   ytSpeed: 1,
   ytCustomSpeeds: [],
   webSaved: { douyin: [], bili: [], kuaishou: [] },
+  webLikes: { douyin: [], kuaishou: [] },
+  webFollows: { douyin: [], kuaishou: [] },
+  webHidden: { douyin: [], kuaishou: [] },
+  webSearchHistory: { douyin: [], kuaishou: [] },
+  douyinSpeed: 1,
+  douyinCustomSpeeds: [],
+  kuaishouSpeed: 1,
+  kuaishouCustomSpeeds: [],
   ytHistory: [],
   ytSubs: [],
   ytDislikes: [],
@@ -105,7 +124,18 @@ const defaults: Prefs = {
 function load(): Prefs {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return { ...defaults, ...JSON.parse(raw) };
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        ...defaults,
+        ...parsed,
+        webSaved: { ...defaults.webSaved, ...(parsed?.webSaved || {}) },
+        webLikes: { ...defaults.webLikes, ...(parsed?.webLikes || {}) },
+        webFollows: { ...defaults.webFollows, ...(parsed?.webFollows || {}) },
+        webHidden: { ...defaults.webHidden, ...(parsed?.webHidden || {}) },
+        webSearchHistory: { ...defaults.webSearchHistory, ...(parsed?.webSearchHistory || {}) },
+      };
+    }
   } catch {
     /* ignore */
   }
@@ -243,23 +273,82 @@ export function toggleYTList(id: string, item: YTMini) {
   writeLists(state.ytLists.map((l) => l === list ? { ...list, ids } : l), removing ? undefined : item);
 }
 
+function slimWebMini(item: WebMini): WebMini {
+  const { id, title, author, authorId, duration, cover, cat } = item;
+  return {
+    id,
+    title: title.slice(0, 100),
+    author: author.slice(0, 48),
+    authorId: authorId?.slice(0, 128),
+    duration,
+    cover: cover && cover.length <= 384 && cover.startsWith("https://") ? cover : undefined,
+    cat,
+  };
+}
+
 export function toggleWebMark(site: DesktopSite, item: WebMini, mark: WebMark) {
   const list = state.webSaved[site];
   const existing = list.find((x) => x.id === item.id);
-  const { id, title, author, duration, cover } = item;
   // Never spread a full player object into preferences (temporary CDN URLs can be huge).
-  const entry: WebEntry = existing || {
-    id, title: title.slice(0, 100), author: author.slice(0, 48), duration,
-    cover: cover && cover.length <= 384 && cover.startsWith("https://") ? cover : undefined,
-  };
+  const entry: WebEntry = existing || slimWebMini(item);
   const changed = { ...entry, [mark]: !entry[mark] };
-  const rest = list.filter((v) => v.id !== id);
+  const rest = list.filter((v) => v.id !== item.id);
   if (changed.favorite || changed.later) rest.unshift(changed);
   setPrefs({ webSaved: { ...state.webSaved, [site]: rest.slice(0, CAPS.webSaved) } });
 }
 
+export function toggleWebLike(site: ShortWebSite, item: WebMini) {
+  setPrefs((p) => {
+    const list = p.webLikes[site] || [];
+    const exists = list.some((x) => x.id === item.id);
+    const next = exists ? list.filter((x) => x.id !== item.id) : [slimWebMini(item), ...list].slice(0, CAPS.webLikes);
+    return { webLikes: { ...p.webLikes, [site]: next } };
+  });
+}
+
+export function toggleWebFollow(site: ShortWebSite, item: Follow) {
+  setPrefs((p) => {
+    const list = p.webFollows[site] || [];
+    const exists = list.some((x) => x.id === item.id);
+    const slim: Follow = {
+      id: item.id.slice(0, 128),
+      name: item.name.slice(0, 48),
+      avatar: item.avatar && item.avatar.length <= 384 && item.avatar.startsWith("https://") ? item.avatar : undefined,
+    };
+    const next = exists ? list.filter((x) => x.id !== item.id) : [slim, ...list].slice(0, CAPS.webFollows);
+    return { webFollows: { ...p.webFollows, [site]: next } };
+  });
+}
+
+export function addWebHidden(site: ShortWebSite, id: string) {
+  setPrefs((p) => {
+    const list = p.webHidden[site] || [];
+    return { webHidden: { ...p.webHidden, [site]: [id, ...list.filter((x) => x !== id)].slice(0, CAPS.webHidden) } };
+  });
+}
+
+export function pushWebSearchHistory(site: ShortWebSite, q: string) {
+  const clean = q.trim().slice(0, 48);
+  if (!clean) return;
+  setPrefs((p) => {
+    const list = p.webSearchHistory[site] || [];
+    const next = [clean, ...list.filter((x) => x.toLowerCase() !== clean.toLowerCase())].slice(0, CAPS.webSearchHistory);
+    return { webSearchHistory: { ...p.webSearchHistory, [site]: next } };
+  });
+}
+
+export function removeWebSearchHistory(site: ShortWebSite, q: string) {
+  setPrefs((p) => ({
+    webSearchHistory: { ...p.webSearchHistory, [site]: (p.webSearchHistory[site] || []).filter((x) => x !== q) },
+  }));
+}
+
+export function clearWebSearchHistory(site: ShortWebSite) {
+  setPrefs((p) => ({ webSearchHistory: { ...p.webSearchHistory, [site]: [] } }));
+}
+
 export const PRESET_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
-export type SpeedSite = "tt" | "yt";
+export type SpeedSite = "tt" | "yt" | ShortWebSite;
 
 export function clampSpeed(raw: number): number {
   if (!Number.isFinite(raw)) return 1;

@@ -1,6 +1,6 @@
 // Bundled separately into Android assets. Runs in a disposable desktop WebView, never in the app.
-import { mediaUrl, mergeVideos, ORIGIN, videoId, type Site, type Video } from "./model";
-import { parsePayload, readCards } from "./parse";
+import { mediaUrl, mergeUsers, mergeVideos, ORIGIN, videoId, type Site, type Video, type WebUser } from "./model";
+import { parsePayload, parseUsers, readCards } from "./parse";
 
 type DesktopWindow = Window & {
   __liteRead?: (id: string, page: number, last: boolean) => unknown;
@@ -14,10 +14,14 @@ type DesktopWindow = Window & {
 function capture(site: Site, page: DesktopWindow) {
   const target = videoId(site, location.href);
   let videos: Video[] = [];
+  let users: WebUser[] = [];
   let scrolls = 0;
   const collect = (data: unknown) => {
     if (!data) return;
-    try { videos = mergeVideos(videos, parsePayload(site, data, target)).slice(-90); } catch { /* unsupported payload */ }
+    try {
+      videos = mergeVideos(videos, parsePayload(site, data, target)).slice(-90);
+      if (site !== "bili") users = mergeUsers(users, parseUsers(site, data)).slice(-40);
+    } catch { /* unsupported payload */ }
   };
   const allowed = (url: string) => {
     try {
@@ -25,7 +29,9 @@ function capture(site: Site, page: DesktopWindow) {
       if (site === "bili") return origin === "https://api.bilibili.com" && /^\/x\/(web-interface|player)\//.test(pathname)
         && (!target || !searchParams.has("bvid") || searchParams.get("bvid") === target);
       if (origin !== ORIGIN[site]) return false;
-      return site === "douyin" ? /^\/aweme\/v1\/web\/(aweme|tab|search|general|channel|discover)\//.test(pathname) : pathname === "/graphql";
+      return site === "douyin"
+        ? /^\/aweme\/v1\/web\/(aweme|tab|search|general|channel|discover|user|hot|challenge|sug)\//.test(pathname)
+        : pathname === "/graphql";
     } catch { return false; }
   };
   const json = (s: string) => {
@@ -72,7 +78,8 @@ function capture(site: Site, page: DesktopWindow) {
       return null;
     }
     const items = mergeVideos(videos, cards.videos);
-    if (!last && items.length < 1) return null;
+    const userItems = mergeUsers(users, cards.users || []);
+    if (!last && items.length < 1 && userItems.length < 1) return null;
     if (!last && scrolls < number - 1) {
       scrolls++;
       window.scrollTo(0, document.documentElement.scrollHeight);
@@ -84,7 +91,9 @@ function capture(site: Site, page: DesktopWindow) {
       }
       return null;
     }
-    if (items.length || last) return { videos: items.slice(-45), channels: cards.channels.slice(0, 50) };
+    if (items.length || userItems.length || last) {
+      return { videos: items.slice(-45), channels: cards.channels.slice(0, 50), users: userItems.slice(0, 24) };
+    }
     return null;
   };
 }

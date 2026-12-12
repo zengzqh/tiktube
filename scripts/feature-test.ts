@@ -21,8 +21,9 @@ assert.equal(cache.get("d"), undefined);
 Date.now = clock;
 const store = await import("../src/lib/store");
 const progress = await import("../src/lib/progress");
-const { parsePayload, parseDesktopHtml, biliSources, cleanSnapshot } = await import("../src/web/parse");
+const { parsePayload, parseUsers, collectHashtags, parseDesktopHtml, biliSources, cleanSnapshot } = await import("../src/web/parse");
 const { mediaUrl, videoId, channelLink } = await import("../src/web/model");
+const { applyWebVideoFilters, webLocalSuggest, webHotSuggestions } = await import("../src/web/source");
 const v = { id: "testvideo01", title: "fixture", channel: "author" };
 progress.recordPosition("yt:testvideo01", 21, 100);
 assert.equal(progress.positionOf("yt:testvideo01"), 0);
@@ -43,6 +44,25 @@ for (let i = 0; i < 20; i++) store.setSpeed("yt", 1.01 + i / 100, "save");
 assert.equal(store.getPrefs().ytCustomSpeeds.length, 8);
 store.setSpeed("yt", 10); assert.equal(store.getPrefs().ytSpeed, 4);
 store.setSpeed("yt", NaN); assert.equal(store.getPrefs().ytSpeed, 1);
+
+// Douyin & Kuaishou TikTok-style store features (likes, follows, search history, speeds)
+store.setSpeed("douyin", 1.35, "save");
+assert.equal(store.getPrefs().douyinSpeed, 1.35);
+assert.equal(store.getPrefs().douyinCustomSpeeds[0], 1.35);
+store.setSpeed("kuaishou", 2.25, "save");
+assert.equal(store.getPrefs().kuaishouSpeed, 2.25);
+for (let i = 0; i < 25; i++) store.pushWebSearchHistory("douyin", `query-${i}`);
+assert.equal(store.getPrefs().webSearchHistory.douyin.length, 20);
+assert.equal(store.getPrefs().webSearchHistory.douyin[0], "query-24");
+store.removeWebSearchHistory("douyin", "query-24");
+assert.equal(store.getPrefs().webSearchHistory.douyin[0], "query-23");
+store.clearWebSearchHistory("douyin");
+assert.equal(store.getPrefs().webSearchHistory.douyin.length, 0);
+store.toggleWebLike("douyin", { id: "1234567890", title: "dy", author: "a" });
+assert.equal(store.getPrefs().webLikes.douyin.length, 1);
+store.toggleWebFollow("kuaishou", { id: "u1", name: "ksuser" });
+assert.equal(store.getPrefs().webFollows.kuaishou.length, 1);
+
 store.toggleWebMark("douyin", { id: "1234567890", title: "v", author: "a", sources: ["SECRET"] } as any, "favorite");
 assert.equal(JSON.stringify(store.getPrefs().webSaved).includes("SECRET"), false);
 progress.recordPosition("douyin:1234567890", 40, 100);
@@ -56,14 +76,47 @@ assert.equal(mediaUrl("bili", "https://foo.bilivideo.com.evil.test/v.mp4"), unde
 assert.equal(mediaUrl("bili", "https://foo.bilivideo.com/v.mp4"), "https://foo.bilivideo.com/v.mp4");
 assert.equal(channelLink("douyin", "https://evil.test/channel/music"), undefined);
 assert.equal(videoId("bili", "BV1234567890"), "BV1234567890");
-const dy = { aweme_id: "123456789012345", desc: "hi", author: { nickname: "a" }, video: { duration: 12000, play_addr: { url_list: ["https://v.douyinvod.com/video.mp4"] } } };
-assert.equal(parsePayload("douyin", { data: [dy] })[0].sources?.length, 1);
+assert.equal(videoId("kuaishou", "gaming"), undefined);
+assert.equal(videoId("kuaishou", "https://www.kuaishou.com/short-video/3xabc12345"), "3xabc12345");
+assert.equal(videoId("douyin", "https://www.douyin.com/?modal_id=7123456789012345"), "7123456789012345");
+
+const dy = {
+  aweme_id: "123456789012345",
+  desc: "hi #音乐 #现场",
+  author: { nickname: "a", sec_uid: "MS4wLjAB_test", avatar_thumb: { url_list: ["https://p3.douyinpic.com/a.jpg"] } },
+  statistics: { digg_count: 520, comment_count: 30, share_count: 10, play_count: 9000 },
+  music: { title: "原创背景音" },
+  video: { duration: 12000, width: 720, height: 1280, play_addr: { url_list: ["https://v.douyinvod.com/video.mp4"] } },
+};
+const parsedDy = parsePayload("douyin", { data: [dy] })[0];
+assert.equal(parsedDy.sources?.length, 1);
+assert.equal(parsedDy.authorId, "MS4wLjAB_test");
+assert.equal(parsedDy.likes, 520);
+assert.equal(parsedDy.music, "原创背景音");
+assert.equal(parsedDy.w, 720);
+assert.equal(collectHashtags([parsedDy]).map((t) => t.name).join(","), "音乐,现场");
+assert.equal(parseUsers("douyin", { user_list: [{ user_info: { sec_uid: "u1", nickname: "作者A", follower_count: 1234 } }] })[0].followers, 1234);
+
+const nowSec = Math.floor(Date.now() / 1000);
+const filtered = applyWebVideoFilters(
+  [
+    { id: "1", title: "old", author: "a", likes: 100, createTime: nowSec - 86400 * 10 },
+    { id: "2", title: "new", author: "b", likes: 50, createTime: nowSec - 3600 },
+    { id: "3", title: "hot", author: "c", likes: 999, createTime: nowSec - 7200 },
+  ],
+  "1",
+  "7"
+);
+assert.deepEqual(filtered.map((x) => x.id), ["3", "2"]);
+assert.ok(webLocalSuggest("douyin", "音乐").includes("音乐"));
+assert.ok(webHotSuggestions("kuaishou", ["food"])[0].cat === "food");
+
 assert.equal(parsePayload("douyin", { awemeId: "123456789012345", desc: "camel", video: { playAddrH264: { urlList: ["https://v.douyinvod.com/h264.mp4"] } } })[0].sources?.[0].src, "https://v.douyinvod.com/h264.mp4");
 assert.equal(parseDesktopHtml("douyin", `<script id="RENDER_DATA">${encodeURIComponent(JSON.stringify(dy))}</script>`)[0].duration, 12);
-assert.equal(parsePayload("kuaishou", { feeds: [{ author: { name: "a" }, photo: { id: "abcdef12", caption: "v", photoUrl: "https://v.kwaivideo.com/v.mp4" } }] })[0].author, "a");
+assert.equal(parsePayload("kuaishou", { feeds: [{ author: { id: "ks1", name: "a" }, photo: { id: "abcdef12", caption: "v", likeCount: 88, photoUrl: "https://v.kwaivideo.com/v.mp4" } }] })[0].likes, 88);
 assert.equal(biliSources({ data: { format: "flv", durl: [{ url: "https://v.bilivideo.com/a.flv" }, { url: "https://v.bilivideo.com/b.flv" }] } }).length, 0);
 assert.equal(biliSources({ data: { dash: { video: [{ codecs: "avc1", height: 720, baseUrl: "https://v.bilivideo.com/v.m4s" }], audio: [{ codecs: "mp4a", baseUrl: "https://v.bilivideo.com/a.m4s" }] } } })[0].audio, "https://v.bilivideo.com/a.m4s");
 assert.equal(cleanSnapshot("bili", { videos: [{ id: "BV1234567890", sources: [{ src: "https://evil.test/v.mp4" }] }] }).videos[0].sources?.length, 0);
 store.resetAll();
 assert.equal(memory.has(progress.PROGRESS_KEY), false);
-console.log("Feature fixtures passed: saved progress, bounds, lists, speeds, desktop parsing and URL safety.");
+console.log("Feature fixtures passed: saved progress, bounds, lists, speeds, TikTok-style Douyin/Kuaishou search & parsing, and URL safety.");

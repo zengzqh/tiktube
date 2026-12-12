@@ -180,7 +180,7 @@ export function SpeedSheet({ site, open, onClose }: { site: SpeedSite; open: boo
           </form>
           {hint && <div className="mt-2 text-xs text-rose-300">{hint}</div>}
           <div className="mt-2 text-[11px] text-white/45">
-            {site === "tt" ? "长按画面临时快进，松手恢复。" : "长视频与 Shorts 共用倍速。部分嵌入播放器可能仅支持指定档位。"}
+            {site === "yt" ? "长视频与 Shorts 共用倍速。部分嵌入播放器可能仅支持指定档位。" : "长按画面临时快进，松手恢复。"}
           </div>
         </div>
       </div>

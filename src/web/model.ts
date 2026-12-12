@@ -2,6 +2,7 @@ import type { DesktopSite } from "../lib/progress";
 import type { WebMini } from "../lib/store";
 
 export type Site = DesktopSite;
+export type ShortSite = "douyin" | "kuaishou";
 export interface Source {
   src: string;
   audio?: string; // Bilibili DASH has independent video and audio tracks
@@ -9,7 +10,43 @@ export interface Source {
 export interface Video extends WebMini {
   cid?: string;
   views?: string;
+  avatar?: string;
+  likes?: number;
+  comments?: number;
+  shares?: number;
+  plays?: number;
+  music?: string;
+  createTime?: number;
+  w?: number;
+  h?: number;
   sources?: Source[];
+}
+export interface WebUser {
+  id: string;
+  name: string;
+  handle?: string;
+  avatar?: string;
+  bio?: string;
+  followers?: number;
+  likes?: number;
+  videos?: number;
+  verified?: boolean;
+}
+export interface WebHashtag {
+  name: string;
+  id?: string;
+  views?: number;
+  videoCount?: number;
+  desc?: string;
+}
+export type WebSearchSort = "0" | "1" | "3";
+export type WebSearchTime = "0" | "1" | "7" | "30" | "180";
+export interface WebSearchResult {
+  users: WebUser[];
+  videos: Video[];
+  hashtags: WebHashtag[];
+  cursor?: string;
+  hasMore?: boolean;
 }
 export interface Channel {
   name: string;
@@ -19,6 +56,7 @@ export interface Channel {
 export interface Page {
   videos: Video[];
   channels: Channel[];
+  users?: WebUser[];
   cursor?: string;
 }
 export const ORIGIN = {
@@ -32,8 +70,20 @@ export const validId = (site: Site, id: string) => ID[site].test(id);
 export function videoUrl(site: Site, id: string) {
   return `${ORIGIN[site]}/${site === "kuaishou" ? "short-video" : "video"}/${encodeURIComponent(id)}`;
 }
+export function userUrl(site: Site, authorId: string) {
+  if (site === "douyin") return `${ORIGIN.douyin}/user/${encodeURIComponent(authorId)}`;
+  if (site === "kuaishou") return `${ORIGIN.kuaishou}/profile/${encodeURIComponent(authorId)}`;
+  return `https://space.bilibili.com/${encodeURIComponent(authorId)}`;
+}
+export function tagUrl(site: ShortSite, tag: string) {
+  const clean = tag.trim().replace(/^#+/, "");
+  return site === "douyin"
+    ? `${ORIGIN.douyin}/search/${encodeURIComponent(`#${clean}`)}?type=video`
+    : `${ORIGIN.kuaishou}/search/video?searchKey=${encodeURIComponent(clean)}`;
+}
 export function videoId(site: Site, input: string): string | undefined {
   if (site === "bili" && validId(site, input)) return input;
+  if (site === "douyin" && /^\d{15,24}$/.test(input.trim())) return input.trim();
   try {
     const url = new URL(input, ORIGIN[site]);
     if (url.origin !== ORIGIN[site]) return;
@@ -91,13 +141,48 @@ export function mergeVideos(...batches: Video[][]): Video[] {
         ...prev,
         title: prev.title || video.title,
         author: prev.author || video.author,
+        authorId: prev.authorId || video.authorId,
+        avatar: prev.avatar || video.avatar,
         cover: prev.cover || video.cover,
         duration: prev.duration || video.duration,
         views: prev.views || video.views,
+        likes: prev.likes ?? video.likes,
+        comments: prev.comments ?? video.comments,
+        shares: prev.shares ?? video.shares,
+        plays: prev.plays ?? video.plays,
+        music: prev.music || video.music,
+        createTime: prev.createTime ?? video.createTime,
+        w: prev.w ?? video.w,
+        h: prev.h ?? video.h,
+        cat: prev.cat || video.cat,
         cid: prev.cid || video.cid,
         sources: video.sources?.length ? video.sources : prev.sources,
       });
     }
   }
   return [...byId.values()];
+}
+
+export function mergeUsers(...batches: WebUser[][]): WebUser[] {
+  const byKey = new Map<string, WebUser>();
+  for (const user of batches.flat()) {
+    if (!user?.id && !user?.name) continue;
+    const key = (user.id || user.name).toLowerCase();
+    const prev = byKey.get(key);
+    if (!prev) byKey.set(key, user);
+    else {
+      byKey.set(key, {
+        ...prev,
+        name: prev.name || user.name,
+        handle: prev.handle || user.handle,
+        avatar: prev.avatar || user.avatar,
+        bio: prev.bio || user.bio,
+        followers: prev.followers ?? user.followers,
+        likes: prev.likes ?? user.likes,
+        videos: prev.videos ?? user.videos,
+        verified: prev.verified || user.verified,
+      });
+    }
+  }
+  return [...byKey.values()];
 }

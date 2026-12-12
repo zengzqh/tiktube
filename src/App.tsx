@@ -8,6 +8,7 @@ import { YouTubeApp } from "./yt/YouTubeApp";
 import { TikTokApp } from "./tt/TikTokApp";
 import { catById } from "./lib/cats";
 import { DesktopApp } from "./web/DesktopApp";
+import { ShortApp } from "./web/ShortApp";
 import { SITE_NAME, type Site } from "./web/model";
 
 type Mode = "launcher" | "yt" | "tt" | Site;
@@ -89,10 +90,14 @@ function Launcher({ onOpen }: { onOpen: (m: Exclude<Mode, "launcher">) => void }
         </div>
 
         <div className="mt-4 grid grid-cols-3 gap-3">
-          {(["douyin", "bili", "kuaishou"] as const).map((site) => <button key={site} onClick={() => onOpen(site)} className="glass-panel rounded-2xl bg-white/10 px-2 py-5 text-center ring-1 ring-white/10 active:bg-white/20">
-            <span className={`block text-lg font-bold ${site === "bili" ? "text-pink-400" : site === "kuaishou" ? "text-orange-400" : "text-cyan-300"}`}>{SITE_NAME[site]}</span>
-            <span className="mt-2 block text-[10px] text-white/45">电脑网页 · 手机体验</span>
-          </button>)}
+          {(["douyin", "bili", "kuaishou"] as const).map((site) => (
+            <button key={site} onClick={() => onOpen(site)} className="glass-panel rounded-2xl bg-white/10 px-2 py-5 text-center ring-1 ring-white/10 active:bg-white/20">
+              <span className={`block text-lg font-bold ${site === "bili" ? "text-pink-400" : site === "kuaishou" ? "text-orange-400" : "text-cyan-300"}`}>{SITE_NAME[site]}</span>
+              <span className="mt-2 block text-[10px] text-white/45">
+                {site === "bili" ? "电脑网页 · 手机体验" : "TikTok 风格 · 完整搜索"}
+              </span>
+            </button>
+          ))}
         </div>
         <div className="glass-panel mt-6 rounded-2xl bg-white/5 p-4">
           <div className="flex items-center justify-between">
@@ -115,7 +120,6 @@ function Launcher({ onOpen }: { onOpen: (m: Exclude<Mode, "launcher">) => void }
           内容来自五个平台电脑网页 · 本机仅存有上限的精简列表与续播秒数
           <br />
           点赞、关注、订阅均只保存在本机
-
         </div>
       </div>
       <SettingsSheet open={settings} onClose={() => setSettings(false)} />
@@ -154,7 +158,8 @@ export default function App() {
       <Shell mode={mode} onExit={() => setMode("launcher")}>
         {mode === "tt" && <TikTokApp />}
         {mode === "yt" && <YouTubeApp />}
-        {(mode === "douyin" || mode === "bili" || mode === "kuaishou") && <DesktopApp key={mode} site={mode} />}
+        {(mode === "douyin" || mode === "kuaishou") && <ShortApp key={mode} site={mode} />}
+        {mode === "bili" && <DesktopApp key={mode} site="bili" />}
       </Shell>
     </div>
   );
