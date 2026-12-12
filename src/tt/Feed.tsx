@@ -823,7 +823,7 @@ export function VideoFeed({
                 active={active && i === idx}
                 clean={clean}
                 setClean={setClean}
-                near={active && (i === idx + 1 || i === idx + 2)}
+                near={active && i === idx + 1}
                 nextUp={i === idx + 1}
                 soundOn={soundOn}
                 setSoundOn={setSoundOn}

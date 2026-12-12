@@ -1,4 +1,5 @@
-import { getText, postJson, getJson, lang } from "./http";
+import { BriefCache } from "./briefCache";
+import { getText, postJson, getJson, lang, onClearMemoryCache } from "./http";
 
 /** 从 YouTube 电脑网页版抓取：搜索页 / 频道页 / 观看页(next 接口) 都是直接解析网页里的 ytInitialData */
 
@@ -170,7 +171,25 @@ export function durSecs(d?: string): number | null {
 const ctx = () => ({ client: { clientName: "WEB", clientVersion: "2.20250101.00.00", hl: lang.hl, gl: lang.gl } });
 const enc = encodeURIComponent;
 
+const searchCache = new BriefCache<YTPage>(16, 60_000);
+const searchPending = new Map<string, Promise<YTPage>>();
+onClearMemoryCache(() => { searchCache.clear(); searchPending.clear(); });
+
 export async function ytSearch(q: string): Promise<YTPage> {
+  const key = `${lang.hl}:${lang.gl}:${q}`;
+  const hit = searchCache.get(key);
+  if (hit) return hit;
+  const pending = searchPending.get(key);
+  if (pending) return pending;
+  const job = searchFresh(q).then((page) => {
+    if (page.videos.length || page.shorts.length) searchCache.set(key, page);
+    return page;
+  }).finally(() => { if (searchPending.get(key) === job) searchPending.delete(key); });
+  searchPending.set(key, job);
+  return job;
+}
+
+async function searchFresh(q: string): Promise<YTPage> {
   const html = await getText(`https://www.youtube.com/results?search_query=${enc(q)}&hl=${lang.hl}&gl=${lang.gl}`);
   return parseItems(initialData(html));
 }

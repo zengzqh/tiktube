@@ -126,10 +126,10 @@ export function TikTokApp() {
           return fresh.length ? [...prev, ...fresh] : prev;
         });
       };
-      const rest = await feedRef.current.more(4, pushBatch);
+      const rest = await feedRef.current.more(2, pushBatch);
       pushBatch(rest);
       if (deliveredCount === 0 && videos.length === 0) {
-        const retryRest = await feedRef.current.more(4, pushBatch);
+        const retryRest = await feedRef.current.more(2, pushBatch);
         pushBatch(retryRest);
       }
       if (deliveredCount === 0 && videos.length === 0) {

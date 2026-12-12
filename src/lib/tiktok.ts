@@ -331,7 +331,7 @@ export function warmTikTok(): void {
   warmedOnce = true;
   void getTTSession().catch(() => {});
   const ids = CATS.map((c) => c.id);
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 1; i++) {
     const cat = pickCategory(ids);
     const pool = catById(cat)!.tt.filter((x) => !prewarmedCreators.some((p) => p.id === x));
     if (!pool.length) continue;

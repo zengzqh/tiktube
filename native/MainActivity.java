@@ -253,14 +253,6 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private boolean hasVisitorCookies() {
-        if (ttCookies.containsKey("tt_chain_token") || ttCookies.containsKey("ttwid")) {
-            return true;
-        }
-        syncFromCookieManager();
-        return ttCookies.containsKey("tt_chain_token") || ttCookies.containsKey("ttwid");
-    }
-
     private String buildTikTokCookieHeader() {
         syncFromCookieManager();
         if (ttCookies.isEmpty()) return "";
@@ -528,8 +520,8 @@ public class MainActivity extends BridgeActivity {
             }
         }
 
-        // 冷启动尚无 tt_chain_token / ttwid 或无候选直链时，直接从 TikTok 电脑网页取流并种入访客 Cookie
-        if ((candidateSet.isEmpty() || !hasVisitorCookies()) && isValidVideoId(vid)) {
+        // Try supplied CDN links immediately. Missing visitor cookies alone must not block a valid stream.
+        if (candidateSet.isEmpty() && isValidVideoId(vid)) {
             ResolvedStream resolved = resolveDesktopWebStream(vid, author, forceRefresh);
             if (resolved != null && !resolved.urls.isEmpty()) {
                 Set<String> merged = new LinkedHashSet<>(resolved.urls);
@@ -596,7 +588,8 @@ public class MainActivity extends BridgeActivity {
                 conn.setInstanceFollowRedirects(false);
                 conn.setUseCaches(false);
                 conn.setConnectTimeout(6500);
-                conn.setReadTimeout(20000);
+                // Bound header wait, but retain tolerance for buffering after response headers.
+                conn.setReadTimeout(5000);
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("User-Agent", DESKTOP_UA);
                 conn.setRequestProperty("Accept", "*/*");
@@ -655,6 +648,7 @@ public class MainActivity extends BridgeActivity {
                         : "video/mp4";
                 String contentLen = conn.getHeaderField("Content-Length");
                 String contentRange = conn.getHeaderField("Content-Range");
+                conn.setReadTimeout(20000);
                 InputStream in = conn.getInputStream();
                 return new UpstreamMedia(conn, in, code, finalType, contentLen, contentRange, current);
             } catch (Exception e) {

@@ -5,6 +5,20 @@ Object.defineProperty(globalThis, "localStorage", { value: {
   setItem: (k: string, v: string) => memory.set(k, v),
   removeItem: (k: string) => memory.delete(k),
 } });
+const { BriefCache } = await import("../src/lib/briefCache");
+const clock = Date.now;
+let now = clock();
+Date.now = () => now;
+const cache = new BriefCache<number>(2, 100);
+cache.set("a", 1); cache.set("b", 2);
+assert.equal(cache.get("a"), 1);
+cache.set("c", 3);
+assert.equal(cache.get("b"), undefined); // bounded LRU
+now += 101;
+assert.equal(cache.get("a"), undefined); // expired links are never reused
+cache.set("d", 4); cache.clear();
+assert.equal(cache.get("d"), undefined);
+Date.now = clock;
 const store = await import("../src/lib/store");
 const progress = await import("../src/lib/progress");
 const { parsePayload, parseDesktopHtml, biliSources, cleanSnapshot } = await import("../src/web/parse");

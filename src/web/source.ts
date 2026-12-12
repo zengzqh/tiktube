@@ -1,3 +1,4 @@
+import { BriefCache } from "../lib/briefCache";
 import { registerPlugin } from "@capacitor/core";
 import { getNativeStreamPort, isNative, requestRaw, onClearMemoryCache } from "../lib/http";
 import { CATS } from "../lib/cats";
@@ -33,7 +34,7 @@ export function catalogUrl(site: Site, channel: Channel, query: string, page = 1
   }
   const term = query || (channel.name === "推荐" ? "" : channel.name);
   const q = encodeURIComponent(term);
-  if (site === "douyin") return term ? `${home}/search/${q}?type=video` : `${home}/jingxuan`;
+  if (site === "douyin") return term ? `${home}/search/${q}?type=video` : `${home}/`;
   if (site === "kuaishou") return term ? `${home}/search/video?searchKey=${q}` : `${home}/brilliant`;
   if (!query && channel.name === "热门") return `${home}/v/popular/all/`;
   return term ? `https://search.bilibili.com/video?keyword=${q}&page=${page}` : `${home}/`;
@@ -105,7 +106,7 @@ async function webCatalog(site: Site, channel: Channel, query: string, page: num
     if (!query && channel.rid && page === 1 && !data?.data?.archives?.length) {
       data = JSON.parse(await request(site, `${biliApi}/web-interface/ranking/v2?rid=${channel.rid}&type=all`, signal));
     }
-    if (!term && !data?.data?.item?.length) {
+    if (!term && !data?.data?.item?.length && !data?.data?.list?.length) {
       data = JSON.parse(await request(site, `${biliApi}/web-interface/popular?pn=${page}&ps=20`, signal));
     }
   }
@@ -113,7 +114,22 @@ async function webCatalog(site: Site, channel: Channel, query: string, page: num
   return { channels: [], videos: parsePayload(site, data).slice(0, 48), cursor: next == null ? undefined : String(next).slice(0, 256) };
 }
 
+const catalogCache = new BriefCache<Page>(12, 45_000);
+onClearMemoryCache(() => catalogCache.clear());
+
 export async function browse(site: Site, channel: Channel, query: string, page: number, signal: AbortSignal, cursor?: string,
+  onChannels?: (channels: Channel[]) => void): Promise<Page> {
+  check(signal);
+  const key = JSON.stringify([site, channel, query, page, cursor]);
+  const hit = catalogCache.get(key);
+  if (hit) { onChannels?.(hit.channels); return hit; }
+  const result = await browseFresh(site, channel, query, page, signal, cursor, onChannels);
+  check(signal);
+  if (result.videos.length) catalogCache.set(key, result);
+  return result;
+}
+
+async function browseFresh(site: Site, channel: Channel, query: string, page: number, signal: AbortSignal, cursor?: string,
   onChannels?: (channels: Channel[]) => void): Promise<Page> {
   const id = query && videoId(site, query);
   if (id) return { videos: [{ id, title: id, author: "" }], channels: [], cursor: "no_more" };
@@ -155,11 +171,20 @@ async function biliVideo(video: Video, signal: AbortSignal): Promise<Video | und
   }
   if (!info.cid) return;
   const url = `${biliApi}/player/playurl?bvid=${info.id}&cid=${info.cid}&qn=64&fnver=0&fourk=0`;
-  for (const flag of [1, 16]) {
-    const response = JSON.parse(await request("bili", `${url}&fnval=${flag}`, signal));
-    const sources = biliSources(response);
-    if (sources.length) return { ...info, sources };
-  }
+  // Muxed MP4 and DASH support varies by video; neither format should wait for
+  // the other's full timeout before it can become playable.
+  return new Promise<Video>((resolve, reject) => {
+    let failed = 0;
+    for (const flag of [1, 16]) {
+      const task = async () => {
+        const response = JSON.parse(await request("bili", `${url}&fnval=${flag}`, signal));
+        const sources = biliSources(response);
+        if (!sources.length) throw new Error("No playable format");
+        return { ...info, sources };
+      };
+      task().then(resolve, () => { if (++failed === 2) reject(new Error("No public Bilibili format")); });
+    }
+  });
 }
 
 /** Saved cards contain no signed links; look up a fresh public stream by ID each time. */

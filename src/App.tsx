@@ -6,7 +6,6 @@ import { CatSheet } from "./components/ui";
 import { useLayer } from "./lib/nav";
 import { YouTubeApp } from "./yt/YouTubeApp";
 import { TikTokApp } from "./tt/TikTokApp";
-import { warmTikTok } from "./lib/tiktok";
 import { catById } from "./lib/cats";
 import { DesktopApp } from "./web/DesktopApp";
 import { SITE_NAME, type Site } from "./web/model";
@@ -17,10 +16,6 @@ function Launcher({ onOpen }: { onOpen: (m: Exclude<Mode, "launcher">) => void }
   const p = usePrefs();
   const [settings, setSettings] = useState(false);
   const [cats, setCatsOpen] = useState(false);
-  useEffect(() => {
-    const t = window.setTimeout(() => warmTikTok(), 300);
-    return () => window.clearTimeout(t);
-  }, []);
   return (
     <div className="absolute inset-0 overflow-y-auto bg-gradient-to-b from-[#1a1a1f] via-[#0f0f0f] to-[#0f0f0f]">
       <div className="safe-top mx-auto flex min-h-full max-w-md flex-col px-5 pb-8 pt-8">
