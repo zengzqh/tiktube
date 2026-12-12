@@ -15,6 +15,14 @@ export const isNative = (() => {
   }
 })();
 
+let vlessRoutingActive = false;
+export function setVlessRoutingActive(active: boolean) {
+  vlessRoutingActive = active;
+}
+export function isVlessRoutingActive(): boolean {
+  return vlessRoutingActive;
+}
+
 const isNode = typeof process !== "undefined" && !!(process as any).versions?.node && typeof window === "undefined";
 
 // 伪装成电脑版 Chrome，这样拿到的就是"电脑网页版"
@@ -264,6 +272,28 @@ export async function requestRaw(opts: {
 
   if (isNative) {
     const headers = nativeHeaders(opts.url, opts.headers);
+    if (vlessRoutingActive && typeof window !== "undefined" && typeof (window as any).LiteTTBridge?.nativeHttpRequest === "function") {
+      const bodyStr = opts.body !== undefined ? (typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body)) : "";
+      const rawJson = await nativeBridgeCall(
+        "http",
+        (reqId) => (window as any).LiteTTBridge.nativeHttpRequest(reqId, opts.url, method, JSON.stringify(headers), bodyStr, timeoutMs, true),
+        timeoutMs + 1500
+      );
+      if (rawJson) {
+        const parsed = JSON.parse(rawJson);
+        if (parsed.error) throw new Error(parsed.error);
+        const normHeaders: Record<string, string> = parsed.headers || {};
+        const setCookies = parseSetCookieHeader(normHeaders["set-cookie"]);
+        if (isTT && setCookies.length > 0) absorbTikTokCookies(setCookies);
+        return {
+          status: Number(parsed.status || 200),
+          text: String(parsed.text || ""),
+          headers: normHeaders,
+          setCookies,
+        };
+      }
+      throw new Error("vless http timeout");
+    }
     const call =
       method === "POST"
         ? CapacitorHttp.post({
@@ -449,6 +479,30 @@ export function warmNativeTTBridge(): void {
   } catch {
     /* ignore */
   }
+}
+
+export function nativeBridgeCall(prefix: string, invoke: (reqId: string) => void, timeoutMs = 8000): Promise<string> {
+  if (typeof window === "undefined") return Promise.resolve("");
+  const reqId = `${prefix}_${Date.now()}_${bridgeSeq++}`;
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => {
+      if (bridgeWaiters.has(reqId)) {
+        bridgeWaiters.delete(reqId);
+        resolve("");
+      }
+    }, timeoutMs);
+    bridgeWaiters.set(reqId, (payload) => {
+      window.clearTimeout(timer);
+      resolve(payload);
+    });
+    try {
+      invoke(reqId);
+    } catch {
+      window.clearTimeout(timer);
+      bridgeWaiters.delete(reqId);
+      resolve("");
+    }
+  });
 }
 
 export function nativeTTBridgeResolveVideo(author: string, vid: string, force = false, timeoutMs = 6800): Promise<string> {

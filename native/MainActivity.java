@@ -102,6 +102,7 @@ public class MainActivity extends BridgeActivity {
     private volatile ServerSocket streamServer = null;
     private volatile int streamPort = 0;
     private final ExecutorService streamPool = Executors.newCachedThreadPool();
+    private final VlessProxy vlessProxy = new VlessProxy();
 
     private static final class ResolvedStream {
         final List<String> urls;
@@ -636,7 +637,7 @@ public class MainActivity extends BridgeActivity {
             HttpURLConnection conn = null;
             try {
                 URL url = new URL(current);
-                conn = (HttpURLConnection) url.openConnection();
+                conn = (HttpURLConnection) url.openConnection(vlessProxy.getJavaProxy());
                 conn.setInstanceFollowRedirects(false);
                 conn.setUseCaches(false);
                 conn.setConnectTimeout(6500);
@@ -791,7 +792,7 @@ public class MainActivity extends BridgeActivity {
                 String host = url.getHost() != null ? url.getHost().toLowerCase(Locale.ROOT) : "";
                 if (!host.equals("tiktok.com") && !host.endsWith(".tiktok.com")) return null;
 
-                conn = (HttpURLConnection) url.openConnection();
+                conn = (HttpURLConnection) url.openConnection(vlessProxy.getJavaProxy());
                 conn.setInstanceFollowRedirects(false);
                 conn.setUseCaches(false);
                 conn.setConnectTimeout(5500);
@@ -1413,6 +1414,53 @@ public class MainActivity extends BridgeActivity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public String setVlessProxy(final boolean enable, final String configJson) {
+            vlessProxy.configure(enable, configJson);
+            return vlessProxy.getStatusJson();
+        }
+
+        @JavascriptInterface
+        public String getVlessStatus() {
+            return vlessProxy.getStatusJson();
+        }
+
+        @JavascriptInterface
+        public void testVlessNode(final String reqId, final String configJson) {
+            streamPool.execute(() -> {
+                String res = vlessProxy.testNodeJson(configJson);
+                mainHandler.post(() -> deliverToMain(reqId, res));
+            });
+        }
+
+        @JavascriptInterface
+        public String startQrPush() {
+            return vlessProxy.startPushServer(MainActivity.this, payload -> mainHandler.post(() -> {
+                try {
+                    WebView main = getBridge().getWebView();
+                    if (main != null) {
+                        main.evaluateJavascript("window.__onLiteVlessPush && window.__onLiteVlessPush(" + JSONObject.quote(payload) + ");", null);
+                    }
+                } catch (Exception ignored) {
+                }
+            }));
+        }
+
+        @JavascriptInterface
+        public void stopQrPush() {
+            vlessProxy.stopPushServer();
+        }
+
+        @JavascriptInterface
+        public void nativeHttpRequest(final String reqId, final String url, final String method,
+                                      final String headersJson, final String body, final int timeoutMs,
+                                      final boolean useProxy) {
+            streamPool.execute(() -> {
+                String res = vlessProxy.fetchHttpJson(url, method, headersJson, body, timeoutMs, useProxy);
+                mainHandler.post(() -> deliverToMain(reqId, res));
+            });
+        }
     }
 
     public class LiteTTSink {
@@ -1451,6 +1499,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         try {
+            vlessProxy.shutdown();
             if (timeoutTask != null) mainHandler.removeCallbacks(timeoutTask);
             pendingWarmTasks.clear();
             ttCookies.clear();

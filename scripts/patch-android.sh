@@ -7,7 +7,7 @@ TV_MODE="${TV_MODE:-0}"
 
 PKG_DIR="android/app/src/main/java/com/liteview/app"
 mkdir -p "$PKG_DIR"
-cp native/MainActivity.java native/DesktopPages.java "$PKG_DIR/"
+cp native/MainActivity.java native/DesktopPages.java native/VlessProxy.java "$PKG_DIR/"
 ASSETS="android/app/src/main/assets"
 mkdir -p "$ASSETS"
 cp native/youtube-rate.js "$ASSETS/"

@@ -84,6 +84,9 @@ npm run android:prepare   # 生成 android 工程，再用 Android Studio 打开
 - 原生 TV 适配（`TV_MODE=1` / `npm run build:tv`）：独立包名 `com.liteview.tv`、横屏锁定、`LEANBACK_LAUNCHER` 桌面图标与 `tv_banner.xml`，原生转发遥控器菜单键与媒体键（播放/暂停/快进/快退/频道上下键）。
 - 全方向键空间焦点导航（`src/tv/focus.ts`）：D-pad 上下左右、OK 确认、返回键层栈退出，高亮焦点框适配 3 米大屏观看。
 - TV 全平台覆盖：左侧栏一键切换 YouTube、TikTok、抖音、快手、bilibili、全网搜索（内置遥控小键盘 + 热搜一键直达）与我的片库；短视频采用 16:9 氛围背景大屏播放，长视频支持遥控 OSD 进度/倍速/相关推荐切集。
+- **应用内轻量 VLESS 代理与扫码推送订阅**：
+  - 纯 Java 应用内代理内核（`native/VlessProxy.java`），无需 Root、无需弹出系统 VPN 授权，支持 VLESS v0（`TCP` / `WebSocket` + `TLS` / `None`），自动通过 WebView `ProxyController` 与原生 `HttpURLConnection` 代理生效（全站页面、搜索与视频流均走代理）。
+  - **扫码推送订阅链接**：打开 TV 端「VLESS 代理 / 扫码推订阅」即启动局域网 HTTP 接收端并生成离线二维码，同一 Wi-Fi 下手机扫码打开自带极简网页，粘贴订阅链接（支持明文 `vless://`、Base64 与 Clash YAML `type: vless`）或单条节点即可一键推送到电视，支持节点测速与一键切换。
 - 手机版首页右上角提供「TV 版」切换入口（或访问 `?tv=1`），可在大屏设备或电脑端直接体验遥控器模式。
 - 去除 `DesktopApp.tsx` 中陈旧的抖音/快手分支逻辑，`DesktopApp.tsx` 专注处理 bilibili 横屏桌面入口。
 

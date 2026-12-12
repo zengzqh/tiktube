@@ -4,9 +4,11 @@ import {
   Feather,
   MonitorSmartphone,
   Play,
+  QrCode,
   RefreshCw,
   Search,
   Settings,
+  Shield,
   Sparkles,
   Tv,
 } from "lucide-react";
@@ -17,6 +19,7 @@ import { compact, formatClock } from "../lib/format";
 import { positionOf } from "../lib/progress";
 import { usePrefs, type TTMini, type WebMini, type YTMini } from "../lib/store";
 import { TTFeed, warmTikTok, type TTVideo } from "../lib/tiktok";
+import { applyVlessToNative } from "../lib/vless";
 import {
   ytMore,
   ytSearch,
@@ -30,6 +33,7 @@ import { mergeVideos, SITE_NAME, type Channel, type Site, type Video } from "../
 import { browse, channelsFor, formatWebDuration } from "../web/source";
 import { useTvNavigation } from "./focus";
 import { TvBiliPlayer, TvShortPlayer, TvYtPlayer, type TvShortEntry } from "./TvPlayers";
+import { TvProxyModal } from "./TvProxyModal";
 import { TvSearch, type TvPlatform } from "./TvSearch";
 
 type TvNav = TvPlatform | "search" | "library";
@@ -58,6 +62,16 @@ export function TvApp({
   const [lastPlatform, setLastPlatform] = useState<TvPlatform>("yt");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [catsOpen, setCatsOpen] = useState(false);
+  const [proxyOpen, setProxyOpen] = useState(false);
+
+  const activeVlessNode = useMemo(
+    () => p.vlessNodes.find((n) => n.id === p.vlessActiveId),
+    [p.vlessNodes, p.vlessActiveId]
+  );
+
+  useEffect(() => {
+    applyVlessToNative(p.vlessEnabled, activeVlessNode);
+  }, [p.vlessEnabled, activeVlessNode]);
 
   // Active players
   const [playingYt, setPlayingYt] = useState<YTVideo | null>(null);
@@ -273,6 +287,22 @@ export function TvApp({
 
         <div className="mt-4 space-y-2 border-t border-white/10 pt-4">
           <button
+            onClick={() => setProxyOpen(true)}
+            className={`flex w-full items-center justify-between gap-2 rounded-2xl px-4 py-2.5 text-sm font-medium ${
+              p.vlessEnabled && activeVlessNode
+                ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40"
+                : "bg-white/[0.06] text-white/85"
+            }`}
+          >
+            <span className="flex items-center gap-2.5 truncate">
+              <Shield className="h-4 w-4 shrink-0 text-cyan-300" />
+              <span className="truncate">
+                {p.vlessEnabled && activeVlessNode ? activeVlessNode.name : "VLESS 代理"}
+              </span>
+            </span>
+            <QrCode className="h-4 w-4 shrink-0 opacity-75" />
+          </button>
+          <button
             onClick={() => setCatsOpen(true)}
             className="flex w-full items-center gap-3 rounded-2xl bg-white/[0.06] px-4 py-2.5 text-sm font-medium text-white/85"
           >
@@ -311,6 +341,17 @@ export function TvApp({
             </p>
           </div>
           <div className="flex items-center gap-3">
+            <button
+              onClick={() => setProxyOpen(true)}
+              className={`flex items-center gap-2 rounded-2xl px-4 py-2.5 text-sm font-semibold ${
+                p.vlessEnabled && activeVlessNode
+                  ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40"
+                  : "bg-white/10 text-white"
+              }`}
+            >
+              <QrCode className="h-4 w-4" />
+              {p.vlessEnabled && activeVlessNode ? `代理: ${activeVlessNode.name}` : "扫码推订阅 / VLESS"}
+            </button>
             {nav !== "search" && (
               <button
                 onClick={() => setNav("search")}
@@ -646,6 +687,7 @@ export function TvApp({
           onClose={() => setPlayingShort(null)}
         />
       )}
+      {proxyOpen && <TvProxyModal onClose={() => setProxyOpen(false)} />}
       <SettingsSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <CatSheet open={catsOpen} onClose={() => setCatsOpen(false)} />
     </div>

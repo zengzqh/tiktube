@@ -131,6 +131,60 @@ assert.equal(pickSpatialNext(cards[0].rect, cards.slice(1), "down"), "bottom-lef
 assert.equal(pickSpatialNext(cards[3].rect, cards.slice(0, 3), "left"), "bottom-left");
 assert.equal(pickSpatialNext(cards[3].rect, cards.slice(0, 3), "up"), "top-right");
 
+// VLESS URI, subscription parser & QR matrix tests
+const { parseVlessUri, parseSubscriptionText } = await import("../src/lib/vless");
+const { generateQrMatrix } = await import("../src/tv/qr");
+const n1 = parseVlessUri("vless://11111111-2222-3333-4444-555555555555@example.com:443?encryption=none&security=tls&type=ws&host=cdn.example.com&path=%2Fws%3Fed%3D2048&sni=example.com#HK-WS");
+assert.ok(n1);
+assert.equal(n1.network, "ws");
+assert.equal(n1.security, "tls");
+assert.equal(n1.wsPath, "/ws?ed=2048");
+assert.equal(n1.wsHost, "cdn.example.com");
+assert.equal(n1.name, "HK-WS");
+assert.equal(n1.unsupportedReason, undefined);
+
+const nReality = parseVlessUri("vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?security=reality&type=tcp#Real");
+assert.ok(nReality?.unsupportedReason);
+
+const subLines = [
+  "vless://11111111-2222-3333-4444-555555555555@us.example.com:443?type=ws&security=tls#Node1",
+  "vless://11111111-2222-3333-4444-555555555555@jp.example.com:8443?type=tcp&security=tls#Node2",
+].join("\n");
+const b64Sub = Buffer.from(subLines, "utf8").toString("base64");
+assert.equal(parseSubscriptionText(b64Sub).length, 2);
+
+const clashYaml = `
+proxies:
+  - name: SG-VLESS
+    type: vless
+    server: sg.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    network: ws
+    tls: true
+    servername: sg.example.com
+    ws-opts:
+      path: /vless
+      headers:
+        Host: sg.example.com
+`;
+const yamlParsed = parseSubscriptionText(clashYaml);
+assert.equal(yamlParsed.length, 1);
+assert.equal(yamlParsed[0].name, "SG-VLESS");
+assert.equal(yamlParsed[0].wsPath, "/vless");
+
+store.saveVlessSubscription(yamlParsed, "https://sub.example.com/list");
+assert.equal(store.getPrefs().vlessNodes.length, 1);
+assert.equal(store.getPrefs().vlessSubUrl, "https://sub.example.com/list");
+store.clearVlessData();
+assert.equal(store.getPrefs().vlessNodes.length, 0);
+
+const qr = generateQrMatrix("http://192.168.1.50:41234/?t=abcdef123456");
+assert.ok(qr.size >= 29 && qr.size <= 49);
+assert.equal(qr.modules[0][0], true);
+assert.equal(qr.modules[0][qr.size - 1], true);
+assert.equal(qr.modules[qr.size - 1][0], true);
+
 store.resetAll();
 assert.equal(memory.has(progress.PROGRESS_KEY), false);
-console.log("Feature fixtures passed: saved progress, bounds, lists, speeds, TikTok-style Douyin/Kuaishou search & parsing, TV spatial nav, and URL safety.");
+console.log("Feature fixtures passed: saved progress, bounds, lists, speeds, TikTok-style Douyin/Kuaishou search & parsing, TV spatial nav, VLESS & QR, and URL safety.");

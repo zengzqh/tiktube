@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { PROGRESS_KEY, resetPositions, trackSavedVideos, type DesktopSite, type MediaKey } from "./progress";
+import type { VlessNode } from "./vless";
 
 /**
  * 极简偏好存储（localStorage，几 KB）：
@@ -82,10 +83,14 @@ export interface Prefs {
   ttSearchHistory: string[];
   ttSpeed: number;
   ttCustomSpeeds: number[];
+  vlessEnabled: boolean;
+  vlessSubUrl: string;
+  vlessActiveId: string;
+  vlessNodes: VlessNode[];
 }
 
 const KEY = "liteview.prefs.v1";
-const CAPS = { ytLikes: 120, ytSaved: 120, ytHistory: 40, ytSubs: 60, ytDislikes: 100, ttLikes: 80, ttFavs: 80, ttLater: 80, ttFollows: 60, ttHidden: 150, ttSearchHistory: 20, customSpeeds: 8, ytLists: 12, listItems: 80, webSaved: 80, webLikes: 80, webFollows: 60, webHidden: 150, webSearchHistory: 20 };
+const CAPS = { ytLikes: 120, ytSaved: 120, ytHistory: 40, ytSubs: 60, ytDislikes: 100, ttLikes: 80, ttFavs: 80, ttLater: 80, ttFollows: 60, ttHidden: 150, ttSearchHistory: 20, customSpeeds: 8, ytLists: 12, listItems: 80, webSaved: 80, webLikes: 80, webFollows: 60, webHidden: 150, webSearchHistory: 20, vlessNodes: 80 };
 
 const defaults: Prefs = {
   onboarded: false,
@@ -119,6 +124,10 @@ const defaults: Prefs = {
   ttSearchHistory: [],
   ttSpeed: 1,
   ttCustomSpeeds: [],
+  vlessEnabled: false,
+  vlessSubUrl: "",
+  vlessActiveId: "",
+  vlessNodes: [],
 };
 
 function load(): Prefs {
@@ -380,6 +389,57 @@ export function bump(cat: string | undefined, amount = 1) {
 
 export function setCats(cats: string[]) {
   setPrefs({ cats, onboarded: true });
+}
+
+export function saveVlessSubscription(nodes: VlessNode[], subUrl?: string) {
+  const clipped = nodes.slice(0, CAPS.vlessNodes);
+  setPrefs((p) => {
+    const keepActive = clipped.some((n) => n.id === p.vlessActiveId)
+      ? p.vlessActiveId
+      : (clipped.find((n) => !n.unsupportedReason)?.id || clipped[0]?.id || "");
+    return {
+      vlessNodes: clipped,
+      vlessActiveId: keepActive,
+      ...(subUrl !== undefined ? { vlessSubUrl: subUrl.trim().slice(0, 1024) } : {}),
+    };
+  });
+}
+
+export function mergeVlessNodes(added: VlessNode[]) {
+  setPrefs((p) => {
+    const map = new Map<string, VlessNode>();
+    for (const n of added) map.set(n.id, n);
+    for (const n of p.vlessNodes) {
+      if (!map.has(n.id)) map.set(n.id, n);
+    }
+    const list = [...map.values()].slice(0, CAPS.vlessNodes);
+    const active = list.some((n) => n.id === p.vlessActiveId)
+      ? p.vlessActiveId
+      : (list.find((n) => !n.unsupportedReason)?.id || list[0]?.id || "");
+    return { vlessNodes: list, vlessActiveId: active };
+  });
+}
+
+export function updateVlessLatency(id: string, latencyMs?: number) {
+  setPrefs((p) => ({
+    vlessNodes: p.vlessNodes.map((n) => (n.id === id ? { ...n, latencyMs } : n)),
+  }));
+}
+
+export function setVlessActive(id: string, enabled?: boolean) {
+  setPrefs({
+    vlessActiveId: id,
+    ...(enabled !== undefined ? { vlessEnabled: enabled } : {}),
+  });
+}
+
+export function clearVlessData() {
+  setPrefs({
+    vlessEnabled: false,
+    vlessSubUrl: "",
+    vlessActiveId: "",
+    vlessNodes: [],
+  });
 }
 
 export function resetAll() {
