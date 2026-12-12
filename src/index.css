@@ -96,3 +96,33 @@ body,
   .tt-actions > * { flex-shrink: 0; }
   .tt-actions > :last-child { display: none; }
 }
+
+/* Glass is restricted to chrome, never to the video surface. Solid fallback for older WebViews. */
+.glass-panel {
+  background: linear-gradient(135deg, rgba(255,255,255,.11), rgba(255,255,255,.025));
+  border: 1px solid rgba(255,255,255,.13);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 12px 32px rgba(0,0,0,.18);
+}
+.glass-sheet { background: #202127; border: 1px solid rgba(255,255,255,.12); }
+@supports (backdrop-filter: blur(12px)) {
+  .glass-panel { backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+  .glass-sheet { background: rgba(27,29,36,.88); backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px); }
+}
+.launch-splash {
+  position: absolute; inset: 0; z-index: 100; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; pointer-events: none;
+  background: radial-gradient(ellipse at 35% 35%, #302135, #11131d 55%, #0f0f0f);
+  animation: launch-away .85s ease both;
+}
+.launch-mark {
+  display: grid; place-items: center; width: 88px; height: 88px; border-radius: 26px;
+  background: linear-gradient(135deg,#fb7185,#a855f7); border: 1px solid #ffffff55;
+  box-shadow: 0 0 65px #e879f940, inset 0 1px 0 #ffffff66;
+  animation: launch-in .5s cubic-bezier(.2,.8,.2,1) both;
+}
+@keyframes launch-in { from { opacity: 0; transform: translateY(12px) scale(.85); } to { opacity: 1; transform: none; } }
+@keyframes launch-away { 0%,70% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) {
+  .launch-splash, .launch-mark { animation: none; }
+  .glass-panel { backdrop-filter: none; -webkit-backdrop-filter: none; }
+}

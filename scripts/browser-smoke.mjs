@@ -7,7 +7,12 @@ const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
 const errors=[]; page.on('pageerror', e=>errors.push(String(e)));
 await page.route('**/*', route => route.request().url().startsWith('http://localhost:5173') ? route.continue() : route.abort());
 await page.goto('http://localhost:5173');
-await page.getByText('跳过，随机推荐').click();
+await page.getByRole('status', {name:'轻看启动中'}).waitFor({state:'detached'});
+if (await page.getByText('选择你喜欢的类型').count()) throw Error('Unexpected onboarding');
+await page.getByRole('button',{name:'设置',exact:true}).click();
+await page.getByRole('dialog',{name:'设置'}).getByText('我喜欢的类型',{exact:true}).waitFor();
+await page.getByRole('dialog',{name:'设置'}).getByRole('button',{name:/音乐/}).click();
+await page.getByRole('button',{name:'关闭',exact:true}).click();
 for (const name of ['抖音','bilibili','快手']) {
   await page.getByRole('button', {name: new RegExp(name+'.*电脑网页')}).click();
   await page.getByRole('button',{name:'收藏', exact:true}).click();

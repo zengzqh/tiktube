@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
-import { Settings, Sparkles, Play, Feather } from "lucide-react";
-import { usePrefs, setCats } from "./lib/store";
-import { CatGrid } from "./components/ui";
+import { Settings, Play, Feather } from "lucide-react";
+import { usePrefs } from "./lib/store";
 import { SettingsSheet, applyRegion } from "./components/SettingsSheet";
 import { CatSheet } from "./components/ui";
 import { useLayer } from "./lib/nav";
@@ -13,32 +12,6 @@ import { DesktopApp } from "./web/DesktopApp";
 import { SITE_NAME, type Site } from "./web/model";
 
 type Mode = "launcher" | "yt" | "tt" | Site;
-
-function Onboarding() {
-  const p = usePrefs();
-  const [sel, setSel] = useState<string[]>(p.cats);
-  const toggle = (id: string) => setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
-  return (
-    <div className="absolute inset-0 z-50 flex flex-col bg-[#0f0f0f]">
-      <div className="safe-top px-6 pt-10">
-        <div className="mb-2 flex items-center gap-2 text-rose-400">
-          <Sparkles className="h-5 w-5" />
-          <span className="text-sm">只需一步，无需登录</span>
-        </div>
-        <h1 className="text-2xl font-bold">选择你喜欢的类型</h1>
-        <p className="mt-1 text-sm text-white/50">我们会记住它，优先为你推荐。可多选，之后随时修改。</p>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <CatGrid selected={sel} onToggle={toggle} />
-      </div>
-      <div className="safe-bottom border-t border-white/10 p-4">
-        <button onClick={() => setCats(sel)} className="w-full rounded-full bg-rose-500 py-3.5 font-semibold active:bg-rose-600">
-          {sel.length ? `开始使用（已选 ${sel.length} 个）` : "跳过，随机推荐"}
-        </button>
-      </div>
-    </div>
-  );
-}
 
 function Launcher({ onOpen }: { onOpen: (m: Exclude<Mode, "launcher">) => void }) {
   const p = usePrefs();
@@ -61,13 +34,13 @@ function Launcher({ onOpen }: { onOpen: (m: Exclude<Mode, "launcher">) => void }
               <div className="text-[11px] text-white/40">免登录 · 不占空间 · 流式播放</div>
             </div>
           </div>
-          <button onClick={() => setSettings(true)} className="rounded-full bg-white/10 p-2.5 active:bg-white/20">
+          <button aria-label="设置" onClick={() => setSettings(true)} className="rounded-full bg-white/10 p-2.5 active:bg-white/20">
             <Settings className="h-5 w-5" />
           </button>
         </div>
 
         <div className="mt-8 space-y-4">
-          <button onClick={() => onOpen("tt")} className="group relative flex h-44 w-full overflow-hidden rounded-3xl bg-black text-left ring-1 ring-white/10 active:scale-[0.98]">
+          <button onClick={() => onOpen("tt")} className="group relative flex h-44 w-full overflow-hidden glass-panel rounded-3xl bg-black text-left ring-1 ring-white/10 active:scale-[0.98]">
             <div className="absolute -right-8 -top-8 h-44 w-44 rounded-full bg-cyan-400/30 blur-2xl" />
             <div className="absolute -bottom-10 right-10 h-40 w-40 rounded-full bg-pink-500/40 blur-2xl" />
             <div className="relative z-10 flex flex-1 flex-col justify-between p-5">
@@ -94,7 +67,7 @@ function Launcher({ onOpen }: { onOpen: (m: Exclude<Mode, "launcher">) => void }
             </div>
           </button>
 
-          <button onClick={() => onOpen("yt")} className="group relative flex h-44 w-full overflow-hidden rounded-3xl bg-[#181818] text-left ring-1 ring-white/10 active:scale-[0.98]">
+          <button onClick={() => onOpen("yt")} className="group relative flex h-44 w-full overflow-hidden glass-panel rounded-3xl bg-[#181818] text-left ring-1 ring-white/10 active:scale-[0.98]">
             <div className="absolute -left-10 -top-10 h-40 w-40 rounded-full bg-red-600/30 blur-2xl" />
             <div className="relative z-10 flex flex-1 flex-col justify-between p-5">
               <div>
@@ -121,12 +94,12 @@ function Launcher({ onOpen }: { onOpen: (m: Exclude<Mode, "launcher">) => void }
         </div>
 
         <div className="mt-4 grid grid-cols-3 gap-3">
-          {(["douyin", "bili", "kuaishou"] as const).map((site) => <button key={site} onClick={() => onOpen(site)} className="rounded-2xl bg-white/10 px-2 py-5 text-center ring-1 ring-white/10 active:bg-white/20">
+          {(["douyin", "bili", "kuaishou"] as const).map((site) => <button key={site} onClick={() => onOpen(site)} className="glass-panel rounded-2xl bg-white/10 px-2 py-5 text-center ring-1 ring-white/10 active:bg-white/20">
             <span className={`block text-lg font-bold ${site === "bili" ? "text-pink-400" : site === "kuaishou" ? "text-orange-400" : "text-cyan-300"}`}>{SITE_NAME[site]}</span>
             <span className="mt-2 block text-[10px] text-white/45">电脑网页 · 手机体验</span>
           </button>)}
         </div>
-        <div className="mt-6 rounded-2xl bg-white/5 p-4">
+        <div className="glass-panel mt-6 rounded-2xl bg-white/5 p-4">
           <div className="flex items-center justify-between">
             <div className="text-sm font-medium">我喜欢的类型</div>
             <button onClick={() => setCatsOpen(true)} className="text-xs text-rose-400">
@@ -163,6 +136,11 @@ function Shell({ mode, onExit, children }: { mode: Mode; onExit: () => void; chi
 
 export default function App() {
   const p = usePrefs();
+  const [splash, setSplash] = useState(true);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSplash(false), 850);
+    return () => window.clearTimeout(timer);
+  }, []);
   const [mode, setMode] = useState<Mode>("launcher");
 
   useEffect(() => {
@@ -173,7 +151,11 @@ export default function App() {
   return (
     <div className="relative mx-auto h-full w-full max-w-[1100px] overflow-hidden bg-[#0f0f0f] text-white">
       <Launcher onOpen={setMode} />
-      {!p.onboarded && <Onboarding />}
+      {splash && <div className="launch-splash" role="status" aria-label="轻看启动中">
+        <div className="launch-mark"><Feather size={38} /></div>
+        <h1 className="mt-5 text-2xl font-bold tracking-widest">轻看</h1>
+        <p className="mt-2 text-xs tracking-[0.3em] text-white/50">LITEVIEW</p>
+      </div>}
       <Shell mode={mode} onExit={() => setMode("launcher")}>
         {mode === "tt" && <TikTokApp />}
         {mode === "yt" && <YouTubeApp />}

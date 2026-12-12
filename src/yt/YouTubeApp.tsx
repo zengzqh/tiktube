@@ -66,7 +66,8 @@ function useRecommender(kind: "video" | "short", chip: string, topic?: YTTopic) 
           }, search));
         } else jobs.push(search());
       } else {
-        const n = chip === "all" ? (st.current.count === 0 ? 3 : 2) : 1;
+        // First paint must not wait for several unrelated searches to settle.
+        const n = 1;
         const picked = new Set<string>();
         for (let i = 0; i < n; i++) {
           let c = chip === "all" ? pickCategory(ids) : chip;

@@ -1,5 +1,5 @@
 import { registerPlugin } from "@capacitor/core";
-import { getNativeStreamPort, isNative, requestRaw } from "../lib/http";
+import { getNativeStreamPort, isNative, requestRaw, onClearMemoryCache } from "../lib/http";
 import { CATS } from "../lib/cats";
 import { channelLink, mediaUrl, mergeVideos, ORIGIN, validId, videoId, videoUrl, type Channel, type Page, type Site, type Video } from "./model";
 import { biliSources, cleanSnapshot, parseDesktopHtml, parsePayload, readCards } from "./parse";
@@ -127,13 +127,24 @@ export async function browse(site: Site, channel: Channel, query: string, page: 
   const hasLink = !query && channel.href && !channel.rid;
   const home = !query && channel.name === "推荐" && page === 1;
   // First homepage: collect actual channel links without delaying a faster public feed result.
-  const initial = home && isNative ? rendered().catch(() => null) : null;
-  const first = await (hasLink && !initial ? rendered() : api()).catch(() => null);
+  const usable = async (request: Promise<Page | null>): Promise<Page> => {
+    const result = await request;
+    if (!result?.videos.length) throw new Error("No public desktop videos");
+    return result;
+  };
+  if (home && isNative) {
+    // Race independent public sources: a slow API must not block an already rendered feed.
+    return new Promise<Page>((resolve, reject) => {
+      let failed = 0;
+      for (const work of [rendered(), api()]) {
+        usable(work).then(resolve, () => { if (++failed === 2) reject(new Error("No public desktop videos")); });
+      }
+    });
+  }
+  const first = await (hasLink ? rendered() : api()).catch(() => null);
   if (first?.videos.length) return first;
   check(signal);
-  const other = await (initial || (hasLink ? api() : rendered()));
-  if (!other?.videos.length) throw new Error("No public desktop videos");
-  return other;
+  return usable(hasLink ? api() : rendered());
 }
 
 async function biliVideo(video: Video, signal: AbortSignal): Promise<Video | undefined> {
@@ -152,7 +163,24 @@ async function biliVideo(video: Video, signal: AbortSignal): Promise<Video | und
 }
 
 /** Saved cards contain no signed links; look up a fresh public stream by ID each time. */
-export async function resolveVideo(site: Site, video: Video, signal: AbortSignal): Promise<Video> {
+const streamCache = new Map<string, { time: number; video: Video }>();
+onClearMemoryCache(() => streamCache.clear());
+
+export async function resolveVideo(site: Site, video: Video, signal: AbortSignal, fresh = false): Promise<Video> {
+  check(signal);
+  const key = `${site}:${video.id}`;
+  const cached = streamCache.get(key);
+  if (!fresh && cached && Date.now() - cached.time < 90_000) return cached.video;
+  // Feed payloads often already contain a playable URL. Do not refetch the detail page before playback.
+  if (!fresh && video.sources?.some((s) => mediaUrl(site, s.src))) return video;
+  const result = await resolveFreshVideo(site, video, signal);
+  check(signal);
+  if (streamCache.size >= 24) streamCache.delete(streamCache.keys().next().value!);
+  streamCache.set(key, { time: Date.now(), video: result });
+  return result;
+}
+
+async function resolveFreshVideo(site: Site, video: Video, signal: AbortSignal): Promise<Video> {
   const { id } = video;
   if (!validId(site, id)) throw new Error("Invalid video ID");
   const url = videoUrl(site, id);

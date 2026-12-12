@@ -21,7 +21,7 @@ export function Sheet({ open, onClose, title, children, height = "70%", z = 60 }
   return createPortal(
     <div className="fixed inset-0 mx-auto flex max-w-[1100px] flex-col justify-end" style={{ zIndex: z }} role="dialog" aria-modal="true" aria-label={title}>
       <div className="absolute inset-0 bg-black/60" onClick={goBack} />
-      <div className="animate-sheet-up relative flex flex-col rounded-t-2xl bg-[#212121] text-white" style={{ height }}>
+      <div className="glass-sheet animate-sheet-up relative flex flex-col rounded-t-2xl text-white" style={{ height }}>
         <div className="flex items-center justify-between px-4 py-3">
           <div className="text-[15px] font-semibold">{title}</div>
           <button onClick={goBack} aria-label="关闭" className="rounded-full p-1 active:bg-white/10">

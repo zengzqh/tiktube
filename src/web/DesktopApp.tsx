@@ -22,7 +22,7 @@ function Watch({ site, video, onClose }: { site: Site; video: Video; onClose: ()
   useEffect(() => {
     const ctl = new AbortController();
     setDetail(undefined); setError(false); setCandidate(0);
-    resolveVideo(site, video, ctl.signal).then(setDetail).catch(() => { if (!ctl.signal.aborted) setError(true); });
+    resolveVideo(site, video, ctl.signal, attempt > 0).then(setDetail).catch(() => { if (!ctl.signal.aborted) setError(true); });
     return () => ctl.abort();
   }, [site, video, attempt]);
   const source = detail?.sources?.[candidate];
@@ -49,6 +49,7 @@ function Watch({ site, video, onClose }: { site: Site; video: Video; onClose: ()
   const saved = p.webSaved[site].find((v) => v.id === video.id);
   const fail = () => {
     if (candidate + 1 < (detail?.sources?.length || 0)) setCandidate((n) => n + 1);
+    else if (attempt === 0) setAttempt(1); // refresh expired feed links once, without user intervention
     else setError(true);
   };
   const item = detail || video;

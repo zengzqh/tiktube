@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Sheet } from "./ui";
-import { usePrefs, setPrefs, resetAll, storageBytes } from "../lib/store";
+import { CatGrid, Sheet } from "./ui";
+import { usePrefs, setPrefs, setCats, resetAll, storageBytes } from "../lib/store";
 import { REGIONS } from "../lib/cats";
 import { clearMemoryCache, lang } from "../lib/http";
 
@@ -31,6 +31,11 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
   return (
     <Sheet open={open} onClose={onClose} title="设置" height="82%">
       <div className="space-y-5 px-4 pb-8 text-sm">
+        <section>
+          <div className="mb-1 font-medium">我喜欢的类型</div>
+          <p className="text-xs text-white/45">可选，不选择则推荐全部类型，随时修改。</p>
+          <CatGrid selected={p.cats} onToggle={(id) => setCats(p.cats.includes(id) ? p.cats.filter((c) => c !== id) : [...p.cats, id])} />
+        </section>
         <section>
           <div className="mb-2 text-white/50">内容地区</div>
           <div className="flex flex-wrap gap-2">
