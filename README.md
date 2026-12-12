@@ -61,3 +61,5 @@ npm run android:prepare   # 生成 android 工程，再用 Android Studio 打开
 - 频道栏与兴趣偏好分离：优先使用网站返回的频道；没有公开频道接口时用对应主题的网页搜索。
 
 验证：`npm test` 运行离线解析、URL 安全、列表容量和续播生命周期夹具；`npx tsc --noEmit`、`npm run build` 检查前端。真实网站会有地区、网络和访客访问限制，需要在 Android 设备上验证实际播放。
+
+可选界面冒烟测试：启动 `npm run dev` 后，在具备 Chromium 运行库的环境安装 `@sparticuz/chromium` 和 `playwright-core`，运行 `node scripts/browser-smoke.mjs`。测试阻断外部网络，只验证入口、列表、返回和 TikTok 清屏/旋转，不代表真实网站播放验证。
