@@ -59,7 +59,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public class MainActivity extends BridgeActivity {
 
-    private static final String DESKTOP_UA =
+    static final String DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -160,6 +160,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(DesktopPages.class);
         super.onCreate(savedInstanceState);
         startStreamServerIfNeeded();
         tune();
@@ -334,6 +335,37 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    /** Desktop sites are isolated from the TikTok stream cache and cookie jar. */
+    private enum MediaSite {
+        DOUYIN("https://www.douyin.com", "douyinvod.com", "douyincdn.com", "douyinpic.com", "douyin.com",
+                "amemv.com", "bytecdn.cn", "bytev.com", "bytev.biz", "byteimg.com", "bytedance.com"),
+        KUAISHOU("https://www.kuaishou.com", "kwaivideo.com", "kwaicdn.com", "kwai.net", "gifshow.com",
+                "yximgs.com", "ks-cdn.com", "kuaishou.com", "kuaishouzt.com", "ksapisrv.com"),
+        BILI("https://www.bilibili.com", "bilivideo.com", "bilivideo.cn", "bilivideo.net", "biliapi.net",
+                "hdslb.com", "upos-hz-mirrorakam.akamaized.net");
+
+        final String origin;
+        final String[] domains;
+        MediaSite(String origin, String... domains) {
+            this.origin = origin;
+            this.domains = domains;
+        }
+
+        boolean allows(String raw) {
+            if (raw == null || raw.length() > 6000 || raw.contains("\\")) return false;
+            try {
+                URL url = new URL(raw);
+                if (!"https".equalsIgnoreCase(url.getProtocol()) || url.getUserInfo() != null
+                        || (url.getPort() != -1 && url.getPort() != 443)) return false;
+                String host = url.getHost().toLowerCase(Locale.ROOT);
+                for (String suffix : domains) {
+                    if (host.equals(suffix) || host.endsWith("." + suffix)) return true;
+                }
+            } catch (Exception ignored) { }
+            return false;
+        }
+    }
+
     private static String readHttpRequestHeaders(InputStream in) throws IOException {
         ByteArrayOutputStream buf = new ByteArrayOutputStream(512);
         int state = 0;
@@ -385,7 +417,8 @@ public class MainActivity extends BridgeActivity {
                 return;
             }
 
-            if (!targetPath.startsWith("/ttstream")) {
+            boolean desktop = targetPath.startsWith("/webstream?");
+            if (!desktop && !targetPath.startsWith("/ttstream?")) {
                 clientOut.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
                 clientOut.flush();
                 return;
@@ -404,62 +437,17 @@ public class MainActivity extends BridgeActivity {
             }
 
             Uri uri = Uri.parse("http://127.0.0.1" + targetPath);
-            String vid = uri.getQueryParameter("vid");
-            String author = uri.getQueryParameter("author");
-            boolean isMidSeek = clientRange != null && !clientRange.isEmpty() && !clientRange.startsWith("bytes=0-");
-            boolean forceRefresh = !isMidSeek && "1".equals(uri.getQueryParameter("r"));
-            List<String> queryUrls = uri.getQueryParameters("u");
-
-            if (forceRefresh && vid != null) {
-                resolvedStreams.remove(vid);
-            }
-
-            Set<String> candidateSet = new LinkedHashSet<>();
-            if (!forceRefresh && vid != null) {
-                ResolvedStream cached = resolvedStreams.get(vid);
-                if (cached != null && System.currentTimeMillis() - cached.createdAt < STREAM_CACHE_TTL_MS) {
-                    candidateSet.addAll(cached.urls);
+            if (desktop) {
+                String siteName = uri.getQueryParameter("site");
+                String url = uri.getQueryParameter("u");
+                for (MediaSite site : MediaSite.values()) {
+                    if (!site.name().equalsIgnoreCase(siteName) || !site.allows(url)) continue;
+                    upstream = openMediaStream(url, clientRange, true, site);
+                    if (upstream == null) upstream = openMediaStream(url, clientRange, false, site);
+                    break;
                 }
-            }
-            if (queryUrls != null) {
-                for (String qu : queryUrls) {
-                    if (isAllowedMediaUrl(qu)) candidateSet.add(qu);
-                }
-            }
-
-            // 冷启动尚无 tt_chain_token / ttwid 或无候选直链时，直接从 TikTok 电脑网页取流并种入访客 Cookie
-            if ((candidateSet.isEmpty() || !hasVisitorCookies()) && isValidVideoId(vid)) {
-                ResolvedStream resolved = resolveDesktopWebStream(vid, author, forceRefresh);
-                if (resolved != null && !resolved.urls.isEmpty()) {
-                    Set<String> merged = new LinkedHashSet<>(resolved.urls);
-                    merged.addAll(candidateSet);
-                    candidateSet = merged;
-                }
-            }
-
-            Set<String> tried = new LinkedHashSet<>();
-            for (String cand : candidateSet) {
-                tried.add(cand);
-                upstream = openMediaStream(cand, clientRange, false);
-                if (upstream == null) {
-                    upstream = openMediaStream(cand, clientRange, true);
-                }
-                if (upstream != null) break;
-            }
-
-            // 自愈：若已有直链因 403 / 过期全部被拒，立即抓取最新电脑视频网页重取 H.264 流 + 新 Cookie
-            if (upstream == null && isValidVideoId(vid)) {
-                ResolvedStream fresh = resolveDesktopWebStream(vid, author, true);
-                if (fresh != null) {
-                    for (String cand : fresh.urls) {
-                        if (tried.contains(cand) && fresh.urls.size() > 1) continue;
-                        upstream = openMediaStream(cand, clientRange, false);
-                        if (upstream == null) {
-                            upstream = openMediaStream(cand, clientRange, true);
-                        }
-                        if (upstream != null) break;
-                    }
-                }
+            } else {
+                upstream = openTikTokStream(uri, clientRange);
             }
 
             if (upstream == null) {
@@ -473,25 +461,13 @@ public class MainActivity extends BridgeActivity {
                 return;
             }
 
-            // 将最终命中可用的 CDN 边缘直链置顶缓存，使后续进度条拖拽跳转(Range) 0 重定向毫秒级响应
-            if (isValidVideoId(vid) && upstream.finalUrl != null && !upstream.finalUrl.isEmpty()) {
-                ResolvedStream prev = resolvedStreams.get(vid);
-                Set<String> pinned = new LinkedHashSet<>();
-                pinned.add(upstream.finalUrl);
-                if (prev != null) pinned.addAll(prev.urls);
-                pinned.addAll(candidateSet);
-                if (resolvedStreams.size() >= 60 && prev == null) {
-                    resolvedStreams.clear();
-                }
-                resolvedStreams.put(vid, new ResolvedStream(new ArrayList<>(pinned), prev != null ? prev.itemJson : ""));
-            }
-
             String statusLine = upstream.status == 206
                     ? "HTTP/1.1 206 Partial Content\r\n"
                     : "HTTP/1.1 200 OK\r\n";
             StringBuilder respHeaders = new StringBuilder(256);
             respHeaders.append(statusLine);
-            respHeaders.append("Content-Type: ").append(upstream.contentType).append("\r\n");
+            boolean audio = desktop && "1".equals(uri.getQueryParameter("audio"));
+            respHeaders.append("Content-Type: ").append(audio ? "audio/mp4" : upstream.contentType).append("\r\n");
             respHeaders.append("Accept-Ranges: bytes\r\n");
             if (upstream.contentLength != null && !upstream.contentLength.isEmpty()) {
                 respHeaders.append("Content-Length: ").append(upstream.contentLength).append("\r\n");
@@ -499,7 +475,7 @@ public class MainActivity extends BridgeActivity {
             if (upstream.status == 206 && upstream.contentRange != null && !upstream.contentRange.isEmpty()) {
                 respHeaders.append("Content-Range: ").append(upstream.contentRange).append("\r\n");
             }
-            respHeaders.append("Access-Control-Allow-Origin: *\r\n");
+            respHeaders.append("Access-Control-Allow-Origin: ").append(desktop ? getBridge().getLocalUrl() : "*").append("\r\n");
             respHeaders.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n");
             respHeaders.append("Cache-Control: no-store, no-cache, must-revalidate\r\n");
             respHeaders.append("Connection: close\r\n\r\n");
@@ -527,10 +503,90 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private UpstreamMedia openMediaStream(String startUrl, String clientRange, boolean withOrigin) {
-        if (!isAllowedMediaUrl(startUrl)) return null;
+    private UpstreamMedia openTikTokStream(Uri uri, String clientRange) {
+        UpstreamMedia upstream = null;
+        String vid = uri.getQueryParameter("vid");
+        String author = uri.getQueryParameter("author");
+        boolean isMidSeek = clientRange != null && !clientRange.isEmpty() && !clientRange.startsWith("bytes=0-");
+        boolean forceRefresh = !isMidSeek && "1".equals(uri.getQueryParameter("r"));
+        List<String> queryUrls = uri.getQueryParameters("u");
+
+        if (forceRefresh && vid != null) {
+            resolvedStreams.remove(vid);
+        }
+
+        Set<String> candidateSet = new LinkedHashSet<>();
+        if (!forceRefresh && vid != null) {
+            ResolvedStream cached = resolvedStreams.get(vid);
+            if (cached != null && System.currentTimeMillis() - cached.createdAt < STREAM_CACHE_TTL_MS) {
+                candidateSet.addAll(cached.urls);
+            }
+        }
+        if (queryUrls != null) {
+            for (String qu : queryUrls) {
+                if (isAllowedMediaUrl(qu)) candidateSet.add(qu);
+            }
+        }
+
+        // 冷启动尚无 tt_chain_token / ttwid 或无候选直链时，直接从 TikTok 电脑网页取流并种入访客 Cookie
+        if ((candidateSet.isEmpty() || !hasVisitorCookies()) && isValidVideoId(vid)) {
+            ResolvedStream resolved = resolveDesktopWebStream(vid, author, forceRefresh);
+            if (resolved != null && !resolved.urls.isEmpty()) {
+                Set<String> merged = new LinkedHashSet<>(resolved.urls);
+                merged.addAll(candidateSet);
+                candidateSet = merged;
+            }
+        }
+
+        Set<String> tried = new LinkedHashSet<>();
+        for (String cand : candidateSet) {
+            tried.add(cand);
+            upstream = openMediaStream(cand, clientRange, false);
+            if (upstream == null) {
+                upstream = openMediaStream(cand, clientRange, true);
+            }
+            if (upstream != null) break;
+        }
+
+        // 自愈：若已有直链因 403 / 过期全部被拒，立即抓取最新电脑视频网页重取 H.264 流 + 新 Cookie
+        if (upstream == null && isValidVideoId(vid)) {
+            ResolvedStream fresh = resolveDesktopWebStream(vid, author, true);
+            if (fresh != null) {
+                for (String cand : fresh.urls) {
+                    if (tried.contains(cand) && fresh.urls.size() > 1) continue;
+                    upstream = openMediaStream(cand, clientRange, false);
+                    if (upstream == null) {
+                        upstream = openMediaStream(cand, clientRange, true);
+                    }
+                    if (upstream != null) break;
+                }
+            }
+        }
+
+        // 将最终命中可用的 CDN 边缘直链置顶缓存，使后续进度条拖拽跳转(Range) 0 重定向毫秒级响应
+        if (upstream != null && isValidVideoId(vid) && upstream.finalUrl != null && !upstream.finalUrl.isEmpty()) {
+            ResolvedStream prev = resolvedStreams.get(vid);
+            Set<String> pinned = new LinkedHashSet<>();
+            pinned.add(upstream.finalUrl);
+            if (prev != null) pinned.addAll(prev.urls);
+            pinned.addAll(candidateSet);
+            if (resolvedStreams.size() >= 60 && prev == null) {
+                resolvedStreams.clear();
+            }
+            resolvedStreams.put(vid, new ResolvedStream(new ArrayList<>(pinned), prev != null ? prev.itemJson : ""));
+        }
+        return upstream;
+    }
+
+    private UpstreamMedia openMediaStream(String url, String clientRange, boolean withOrigin) {
+        return openMediaStream(url, clientRange, withOrigin, null);
+    }
+
+    private UpstreamMedia openMediaStream(String startUrl, String clientRange, boolean withOrigin, MediaSite site) {
+        if (site == null ? !isAllowedMediaUrl(startUrl) : !site.allows(startUrl)) return null;
         String current = startUrl;
-        String cookieHeader = buildTikTokCookieHeader();
+        String origin = site == null ? "https://www.tiktok.com" : site.origin;
+        String cookieHeader = site == null ? buildTikTokCookieHeader() : "";
 
         for (int hop = 0; hop < 5; hop++) {
             HttpURLConnection conn = null;
@@ -546,9 +602,9 @@ public class MainActivity extends BridgeActivity {
                 conn.setRequestProperty("Accept", "*/*");
                 conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
                 conn.setRequestProperty("Accept-Encoding", "identity");
-                conn.setRequestProperty("Referer", "https://www.tiktok.com/");
+                conn.setRequestProperty("Referer", origin + "/");
                 if (withOrigin) {
-                    conn.setRequestProperty("Origin", "https://www.tiktok.com");
+                    conn.setRequestProperty("Origin", origin);
                 } else {
                     conn.setRequestProperty("Sec-Fetch-Dest", "video");
                     conn.setRequestProperty("Sec-Fetch-Mode", "no-cors");
@@ -564,15 +620,15 @@ public class MainActivity extends BridgeActivity {
                 }
 
                 int code = conn.getResponseCode();
-                absorbSetCookieHeaders(conn.getHeaderFields());
+                if (site == null) absorbSetCookieHeaders(conn.getHeaderFields());
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String loc = conn.getHeaderField("Location");
                     conn.disconnect();
                     if (loc == null || loc.isEmpty()) return null;
                     String next = new URL(url, loc).toString();
-                    if (!isAllowedMediaUrl(next)) return null;
+                    if (site == null ? !isAllowedMediaUrl(next) : !site.allows(next)) return null;
                     current = next;
-                    cookieHeader = buildTikTokCookieHeader();
+                    if (site == null) cookieHeader = buildTikTokCookieHeader();
                     continue;
                 }
 

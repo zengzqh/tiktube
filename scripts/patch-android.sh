@@ -4,7 +4,11 @@ set -euo pipefail
 
 PKG_DIR="android/app/src/main/java/com/liteview/app"
 mkdir -p "$PKG_DIR"
-cp native/MainActivity.java "$PKG_DIR/MainActivity.java"
+cp native/MainActivity.java native/DesktopPages.java "$PKG_DIR/"
+ASSETS="android/app/src/main/assets"
+mkdir -p "$ASSETS"
+cp native/youtube-rate.js "$ASSETS/"
+npx esbuild src/web/capture.ts --bundle --minify --target=chrome89 --outfile="$ASSETS/desktop.js"
 echo "✔ MainActivity 已替换（禁用磁盘缓存）"
 
 MANIFEST="android/app/src/main/AndroidManifest.xml"
@@ -20,6 +24,10 @@ echo "✔ Manifest 已调整"
 
 # release 包：开启代码压缩与资源压缩，使用 debug 签名（可直接安装）
 GRADLE="android/app/build.gradle"
+# Compile against the same AndroidX WebKit version that Capacitor uses.
+if ! grep -q 'androidx.webkit:webkit:' "$GRADLE"; then
+  sed -i '/^dependencies {/a\    implementation "androidx.webkit:webkit:$androidxWebkitVersion"' "$GRADLE"
+fi
 if grep -q "minifyEnabled false" "$GRADLE"; then
   sed -i 's/minifyEnabled false/minifyEnabled true\n            shrinkResources true\n            signingConfig signingConfigs.debug/' "$GRADLE"
   echo "✔ release 已开启 minify + shrinkResources"

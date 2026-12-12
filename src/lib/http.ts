@@ -139,7 +139,7 @@ function nativeHeaders(url: string, extra?: Record<string, string>): Record<stri
   }
   const cookieHeader = isTT
     ? mergeCookieStrings(getTikTokCookieString(), explicitCookie)
-    : explicitCookie || "CONSENT=YES+1; SOCS=CAI";
+    : explicitCookie || (/^https:\/\/(?:www\.youtube\.com|suggestqueries\.google\.com)\//.test(url) ? "CONSENT=YES+1; SOCS=CAI" : "");
 
   const headers: Record<string, string> = {
     "User-Agent": DESKTOP_UA,
@@ -179,14 +179,14 @@ export function parseSetCookieHeader(raw: string | string[] | undefined): Array<
   return out;
 }
 
-async function webFetch(url: string, init?: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<string> {
+async function webFetch(url: string, init?: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS, directOnly = false): Promise<string> {
   try {
     const r = await fetchTimed(url, init, timeoutMs);
     if (r.ok) return await r.text();
   } catch {
     /* 跨域失败，尝试预览代理 */
   }
-  if (isNode || (init?.method && init.method !== "GET")) throw new Error("blocked");
+  if (directOnly || isNode || (init?.method && init.method !== "GET")) throw new Error("blocked");
   for (const p of PROXIES) {
     try {
       const r = await fetchTimed(p(url), undefined, Math.min(timeoutMs, 4500));
@@ -255,6 +255,7 @@ export async function requestRaw(opts: {
   headers?: Record<string, string>;
   body?: unknown;
   timeoutMs?: number;
+  directOnly?: boolean;
 }): Promise<RawHttpResponse> {
   const method = opts.method ?? "GET";
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -339,7 +340,8 @@ export async function requestRaw(opts: {
       headers: opts.body !== undefined ? { "Content-Type": "application/json", ...(opts.headers || {}) } : opts.headers,
       body: opts.body !== undefined ? (typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body)) : undefined,
     },
-    timeoutMs
+    timeoutMs,
+    opts.directOnly
   );
   return { status: 200, text, headers: {}, setCookies: [] };
 }

@@ -17,8 +17,7 @@ import {
   ExternalLink,
   Gauge,
   FastForward,
-  Minus,
-  X,
+  Scan,
 } from "lucide-react";
 import { TTVideo, getCachedDirectVideo, ttBuildStreamUrl, ttDesktopVideo } from "../lib/tiktok";
 import { getNativeStreamPort } from "../lib/http";
@@ -27,34 +26,18 @@ import {
   toggleItem,
   bump,
   addToSet,
-  TT_PRESET_SPEEDS,
-  clampTTSpeed,
-  setTTSpeed,
-  saveTTCustomSpeed,
-  removeTTCustomSpeed,
+  clampSpeed,
   type TTMini,
 } from "../lib/store";
-import { compact, share, openExternal } from "../lib/format";
+import { compact, share, openExternal, formatClock } from "../lib/format";
+import { useSnapIndex } from "../lib/useSnapIndex";
+import { useResume } from "../lib/useResume";
+import { SpeedSheet, formatSpeed } from "../components/SpeedSheet";
 import { Sheet, Avatar } from "../components/ui";
 
-const mini = (v: TTVideo): TTMini => ({ id: v.id, author: v.author, desc: v.desc.slice(0, 90), cover: v.cover, cat: v.cat });
+const mini = (v: TTVideo): TTMini => ({ id: v.id, author: v.author, desc: v.desc.slice(0, 90), cover: v.cover && v.cover.length < 512 ? v.cover : undefined, cat: v.cat });
 export const ttUrl = (v: { author: string; id: string }) =>
   `https://www.tiktok.com/@${v.author && v.author !== "tiktok" ? v.author : "i"}/video/${v.id}`;
-
-function formatSpeed(rate: number): string {
-  const r = clampTTSpeed(rate);
-  return Number.isInteger(r) ? `${r.toFixed(1)}x` : `${Number(r.toFixed(2))}x`;
-}
-
-function formatClock(sec: number): string {
-  if (!Number.isFinite(sec) || sec < 0) return "0:00";
-  const total = Math.floor(sec);
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-  return `${m}:${String(s).padStart(2, "0")}`;
-}
 
 function Desc({ text, onTag }: { text: string; onTag?: (tag: string) => void }) {
   const parts = text.split(/(#[^\s#]+)/g);
@@ -98,7 +81,8 @@ interface CardProps {
   onComment: (v: TTVideo) => void;
   onMore: (v: TTVideo) => void;
   onOpenSpeed: () => void;
-  onHideFail?: () => void;
+  clean: boolean;
+  setClean: (b: boolean) => void;
 }
 
 function VideoCard({
@@ -114,12 +98,14 @@ function VideoCard({
   onComment,
   onMore,
   onOpenSpeed,
+  clean,
+  setClean,
 }: CardProps) {
   const p = usePrefs();
   const liked = p.ttLikes.some((x) => x.id === v.id);
   const faved = p.ttFavs.some((x) => x.id === v.id);
   const followed = p.ttFollows.some((x) => x.id === v.author);
-  const userSpeed = clampTTSpeed(p.ttSpeed || 1);
+  const userSpeed = clampSpeed(p.ttSpeed || 1);
 
   const [resolved, setResolved] = useState<TTVideo | null>(() => getCachedDirectVideo(v.id) || null);
   const [candIdx, setCandIdx] = useState(0);
@@ -150,7 +136,7 @@ function VideoCard({
   const retryStage = useRef(0);
 
   const nativeProxy = getNativeStreamPort() > 0;
-  const holdBoostRate = userSpeed >= 2 ? Math.min(4, clampTTSpeed(userSpeed + 1)) : 2;
+  const holdBoostRate = userSpeed >= 2 ? Math.min(4, clampSpeed(userSpeed + 1)) : 2;
   const effectiveSpeed = holdBoost ? holdBoostRate : userSpeed;
 
   const candidates = useMemo(() => {
@@ -184,6 +170,8 @@ function VideoCard({
       }
     );
   }, [v.id, effectiveAuthor, candidates, candIdx, retryNonce]);
+
+  useResume(vid, `tt:${v.id}`, streamSrc, active && !failed);
 
   const applyVideoPlaybackRate = useCallback(
     (el: HTMLVideoElement | null) => {
@@ -231,12 +219,15 @@ function VideoCard({
     applyVideoPlaybackRate(el);
     if (active && !paused) {
       const pr = el.play();
+      let stale = false;
       if (pr)
-        pr.catch(() => {
+        pr.catch((error) => {
+          if (stale || error.name === "AbortError") return;
           el.muted = true;
           setSoundOn(false);
           el.play().catch(() => {});
         });
+      return () => { stale = true; };
     } else {
       el.pause();
       if (!active) {
@@ -264,11 +255,17 @@ function VideoCard({
   }, [active]);
 
   useEffect(() => {
+    if (clean || !active) {
+      lastTap.current = 0;
+      holdTriggered.current = false;
+      setHoldBoost(false);
+      setScrubbing(false);
+    }
     return () => {
       window.clearTimeout(tapTimer.current);
       window.clearTimeout(holdTimer.current);
     };
-  }, []);
+  }, [active, clean]);
 
   const syncDurationFromEl = (el: HTMLVideoElement) => {
     if (Number.isFinite(el.duration) && el.duration > 0) {
@@ -355,7 +352,7 @@ function VideoCard({
   };
 
   const onOverlayPointerDown = (e: React.PointerEvent) => {
-    if (failed || paused) return;
+    if (failed || paused || clean) return;
     holdTriggered.current = false;
     holdStartPos.current = { x: e.clientX, y: e.clientY };
     window.clearTimeout(holdTimer.current);
@@ -380,6 +377,10 @@ function VideoCard({
   };
 
   const onTap = (e: React.MouseEvent) => {
+    if (clean) {
+      setClean(false);
+      return;
+    }
     if (holdTriggered.current) {
       holdTriggered.current = false;
       return;
@@ -480,7 +481,7 @@ function VideoCard({
   const coverUrl = v.cover || resolved?.cover;
   const w = v.w ?? resolved?.w;
   const h = v.h ?? resolved?.h;
-  const landscape = w && h && w > h;
+  const contain = clean || (w && h && w > h);
   const baseLikes = v.likes ?? resolved?.likes;
   const likeNum = baseLikes !== undefined ? baseLikes + (liked ? 1 : 0) : undefined;
   const commentNum = v.comments ?? resolved?.comments;
@@ -496,7 +497,7 @@ function VideoCard({
           src={coverUrl}
           alt=""
           referrerPolicy="no-referrer"
-          className={`absolute inset-0 h-full w-full ${landscape ? "object-contain" : "object-cover"} transition-opacity duration-300 ${ready && active && !failed ? "opacity-0" : "opacity-100"}`}
+          className={`absolute inset-0 h-full w-full ${contain ? "object-contain" : "object-cover"} landscape:object-contain transition-opacity duration-300 ${ready && active && !failed ? "opacity-0" : "opacity-100"}`}
         />
       )}
 
@@ -535,13 +536,14 @@ function VideoCard({
               setCurrentTime(el.currentTime);
             }
           }}
-          className={`absolute inset-0 h-full w-full ${landscape ? "object-contain" : "object-cover"}`}
+          className={`absolute inset-0 h-full w-full ${contain ? "object-contain" : "object-cover"} landscape:object-contain`}
         />
       )}
 
       {/* 点击与长按倍速手势层 */}
       <div
         className="absolute inset-0"
+        aria-label={clean ? "显示操作栏" : "播放或暂停"}
         onClick={onTap}
         onPointerDown={onOverlayPointerDown}
         onPointerMove={onOverlayPointerMove}
@@ -549,14 +551,14 @@ function VideoCard({
         onPointerCancel={onOverlayPointerEnd}
         onPointerLeave={onOverlayPointerEnd}
       >
-        {hearts.map((ht) => (
+        {!clean && hearts.map((ht) => (
           <Heart
             key={ht.id}
             className="animate-heart-pop pointer-events-none absolute h-24 w-24 fill-rose-500 text-rose-500 drop-shadow-lg"
             style={{ left: ht.x, top: ht.y }}
           />
         ))}
-        {paused && active && !failed && !scrubbing && (
+        {!clean && paused && active && !failed && !scrubbing && (
           <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/30 p-5">
             <Play className="h-12 w-12 fill-white/90 text-white/90" />
           </div>
@@ -566,7 +568,7 @@ function VideoCard({
             <Loader2 className="h-9 w-9 animate-spin text-white/70" />
           </div>
         )}
-        {active && holdBoost && !failed && (
+        {!clean && active && holdBoost && !failed && (
           <div className="pointer-events-none absolute left-1/2 top-16 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-black/65 px-3.5 py-1.5 text-[12px] font-semibold text-white shadow-lg backdrop-blur-md">
             <FastForward className="h-3.5 w-3.5 fill-rose-500 text-rose-500" />
             {formatSpeed(holdBoostRate)} 倍速快进中
@@ -601,12 +603,13 @@ function VideoCard({
         )}
       </div>
 
+      {!clean && <>
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-black/75 to-transparent" />
       <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/40 to-transparent" />
 
       {/* 右侧操作栏（拖拽进度条时半透明避让画面） */}
       <div
-        className={`absolute right-2 flex flex-col items-center gap-[18px] transition-opacity duration-150 ${scrubbing ? "pointer-events-none opacity-20" : "opacity-100"}`}
+        className={`tt-actions absolute right-2 flex flex-col items-center gap-[18px] transition-opacity duration-150 ${scrubbing ? "pointer-events-none opacity-20" : "opacity-100"}`}
         style={{ bottom: bottomInset + 14 }}
       >
         <div className="relative mb-1">
@@ -673,7 +676,10 @@ function VideoCard({
       </div>
 
       {/* 右上角：倍速按钮（支持自定义倍速） + 静音按钮 */}
-      <div className="absolute right-3 top-14 z-20 flex items-center gap-2">
+      <div className="absolute right-3 top-[calc(env(safe-area-inset-top)+3.25rem)] z-20 flex items-center gap-2 landscape:right-16">
+        <button type="button" aria-label="清屏" onClick={() => setClean(true)} className="flex items-center gap-1 rounded-full bg-black/40 px-2.5 py-1.5 text-xs font-medium backdrop-blur">
+          <Scan className="h-4 w-4" /> 清屏
+        </button>
         <button
           type="button"
           onClick={(e) => {
@@ -748,6 +754,7 @@ function VideoCard({
           )}
         </div>
       )}
+      </>}
     </div>
   );
 }
@@ -762,6 +769,8 @@ function Action({ children, label, onClick }: { children: React.ReactNode; label
 }
 
 interface FeedProps {
+  clean: boolean;
+  setClean: (b: boolean) => void;
   videos: TTVideo[];
   startIndex?: number;
   active?: boolean;
@@ -787,29 +796,13 @@ export function VideoFeed({
   soundOn,
   setSoundOn,
   empty,
+  clean,
+  setClean,
 }: FeedProps) {
-  const [idx, setIdx] = useState(startIndex);
-  const scroller = useRef<HTMLDivElement>(null);
+  const { idx, scroller } = useSnapIndex(startIndex, videos.length);
   const [comment, setComment] = useState<TTVideo | null>(null);
   const [more, setMore] = useState<TTVideo | null>(null);
   const [speedOpen, setSpeedOpen] = useState(false);
-  const raf = useRef(0);
-
-  useEffect(() => {
-    const el = scroller.current;
-    if (el && startIndex > 0) el.scrollTop = startIndex * el.clientHeight;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const onScroll = useCallback(() => {
-    cancelAnimationFrame(raf.current);
-    raf.current = requestAnimationFrame(() => {
-      const el = scroller.current;
-      if (!el || !el.clientHeight) return;
-      setIdx(Math.round(el.scrollTop / el.clientHeight));
-    });
-  }, []);
-
   useEffect(() => {
     if (onNeedMore && videos.length - idx <= 5 && !loading) onNeedMore();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -821,14 +814,16 @@ export function VideoFeed({
 
   return (
     <div className="relative h-full w-full bg-black">
-      <div ref={scroller} onScroll={onScroll} className="h-full w-full snap-y snap-mandatory overflow-y-scroll overscroll-contain">
+      <div ref={scroller} className="h-full w-full snap-y snap-mandatory overflow-y-scroll overscroll-contain">
         {videos.map((v, i) =>
           Math.abs(i - idx) <= 3 ? (
             <div key={v.id} className="h-full w-full snap-start snap-always">
               <VideoCard
                 v={v}
                 active={active && i === idx}
-                near={i === idx + 1 || i === idx + 2}
+                clean={clean}
+                setClean={setClean}
+                near={active && (i === idx + 1 || i === idx + 2)}
                 nextUp={i === idx + 1}
                 soundOn={soundOn}
                 setSoundOn={setSoundOn}
@@ -859,186 +854,8 @@ export function VideoFeed({
           setSpeedOpen(true);
         }}
       />
-      <SpeedSheet open={speedOpen} onClose={() => setSpeedOpen(false)} />
+      <SpeedSheet site="tt" open={speedOpen} onClose={() => setSpeedOpen(false)} />
     </div>
-  );
-}
-
-function SpeedSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const p = usePrefs();
-  const current = clampTTSpeed(p.ttSpeed || 1);
-  const customList = p.ttCustomSpeeds || [];
-  const [inputVal, setInputVal] = useState(() => String(current));
-  const [hint, setHint] = useState("");
-
-  useEffect(() => {
-    if (open) {
-      setInputVal(String(current));
-      setHint("");
-    }
-  }, [open, current]);
-
-  const selectRate = (r: number) => {
-    const next = clampTTSpeed(r);
-    setTTSpeed(next);
-    setInputVal(String(next));
-    setHint("");
-  };
-
-  const stepRate = (delta: number) => {
-    const next = clampTTSpeed(current + delta);
-    selectRate(next);
-  };
-
-  const applyCustomInput = (e: React.FormEvent) => {
-    e.preventDefault();
-    const parsed = Number.parseFloat(inputVal.trim());
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      setHint("请输入 0.25 ~ 4.0 之间的数字");
-      return;
-    }
-    const clamped = clampTTSpeed(parsed);
-    saveTTCustomSpeed(clamped);
-    setInputVal(String(clamped));
-    setHint(Math.abs(clamped - parsed) > 0.005 ? `已自动限制为 ${formatSpeed(clamped)}（支持范围 0.25x ~ 4.0x）` : `已应用 ${formatSpeed(clamped)}`);
-  };
-
-  return (
-    <Sheet open={open} onClose={onClose} title={`播放倍速 · 当前 ${formatSpeed(current)}`} height="64%" z={75}>
-      <div className="flex h-full flex-col gap-4 overflow-y-auto px-4 pb-6 pt-1">
-        {/* 常用倍速快捷挡位 */}
-        <div>
-          <div className="mb-2 flex items-center justify-between text-xs text-white/55">
-            <span>常用倍速</span>
-            {Math.abs(current - 1) > 0.005 && (
-              <button
-                type="button"
-                onClick={() => selectRate(1)}
-                className="font-medium text-rose-400 active:opacity-75"
-              >
-                恢复 1.0x 正常速度
-              </button>
-            )}
-          </div>
-          <div className="grid grid-cols-5 gap-2">
-            {TT_PRESET_SPEEDS.map((s) => {
-              const active = Math.abs(current - s) < 0.005;
-              return (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => selectRate(s)}
-                  className={`rounded-xl py-2.5 text-[13px] font-semibold tabular-nums transition active:scale-95 ${
-                    active ? "bg-rose-500 text-white shadow" : "bg-white/10 text-white/85 active:bg-white/15"
-                  }`}
-                >
-                  {formatSpeed(s)}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* 用户保存的自定义倍速 */}
-        {customList.length > 0 && (
-          <div>
-            <div className="mb-2 text-xs text-white/55">我的自定义倍速</div>
-            <div className="flex flex-wrap gap-2">
-              {customList.map((s) => {
-                const active = Math.abs(current - s) < 0.005;
-                return (
-                  <div
-                    key={s}
-                    className={`flex items-center rounded-xl text-[13px] font-semibold tabular-nums ${
-                      active ? "bg-rose-500 text-white" : "bg-white/10 text-white/85"
-                    }`}
-                  >
-                    <button type="button" onClick={() => selectRate(s)} className=" py-1.5 pl-3 pr-1.5">
-                      {formatSpeed(s)}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`删除 ${formatSpeed(s)}`}
-                      onClick={() => removeTTCustomSpeed(s)}
-                      className="py-1.5 pl-1 pr-2.5 text-white/60 active:text-white"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* 自定义任意倍速：无级滑块 + 精确数字输入 */}
-        <div className="rounded-2xl bg-white/[0.06] p-3.5">
-          <div className="mb-2.5 flex items-center justify-between">
-            <span className="text-[13px] font-medium text-white">自定义倍速（0.25x ~ 4.0x）</span>
-            <span className="rounded-full bg-rose-500/20 px-2.5 py-0.5 text-[12px] font-bold tabular-nums text-rose-400">
-              {formatSpeed(current)}
-            </span>
-          </div>
-
-          {/* 滑块与微调按钮 */}
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => stepRate(-0.05)}
-              aria-label="减速 0.05x"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/10 text-white active:bg-white/20"
-            >
-              <Minus className="h-4 w-4" />
-            </button>
-            <input
-              type="range"
-              min={0.25}
-              max={4}
-              step={0.05}
-              value={current}
-              onChange={(e) => selectRate(Number(e.target.value))}
-              className="h-1.5 flex-1 cursor-pointer accent-rose-500"
-            />
-            <button
-              type="button"
-              onClick={() => stepRate(0.05)}
-              aria-label="加速 0.05x"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/10 text-white active:bg-white/20"
-            >
-              <Plus className="h-4 w-4" />
-            </button>
-          </div>
-
-          {/* 精确数值输入与保存 */}
-          <form onSubmit={applyCustomInput} className="mt-3 flex items-center gap-2">
-            <div className="relative flex-1">
-              <input
-                type="number"
-                inputMode="decimal"
-                min={0.25}
-                max={4}
-                step={0.01}
-                value={inputVal}
-                onChange={(e) => setInputVal(e.target.value)}
-                placeholder="输入任意倍速，如 1.35"
-                className="w-full rounded-xl bg-black/40 py-2 pl-3 pr-8 text-[14px] tabular-nums text-white outline-none ring-1 ring-white/15 focus:ring-rose-500"
-              />
-              <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-white/45">x</span>
-            </div>
-            <button
-              type="submit"
-              className="shrink-0 rounded-xl bg-rose-500 px-4 py-2 text-[13px] font-semibold text-white active:opacity-85"
-            >
-              保存并应用
-            </button>
-          </form>
-          {hint && <div className="mt-2 text-xs text-rose-300">{hint}</div>}
-          <div className="mt-2 text-[11px] text-white/45">
-            小贴士：播放画面中长按屏幕也可临时加速快进，松手即恢复当前倍速。
-          </div>
-        </div>
-      </div>
-    </Sheet>
   );
 }
 
@@ -1100,6 +917,10 @@ function MoreSheet({
     <Sheet open={!!v} onClose={onClose} title="更多" height="48%" z={70}>
       {v && (
         <>
+          <Item label={p.ttLater.some((x) => x.id === v.id) ? "从稍后观看移除" : "加入稍后观看"} onClick={() => {
+            toggleItem("ttLater", mini(v));
+            history.back();
+          }} />
           <Item label={`⚡ 播放倍速（当前 ${curSpeed} · 可自定义）`} onClick={onOpenSpeed} />
           <Item
             label="🙈 不感兴趣（以后少推荐这类内容）"

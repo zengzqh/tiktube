@@ -9,9 +9,10 @@ import { YouTubeApp } from "./yt/YouTubeApp";
 import { TikTokApp } from "./tt/TikTokApp";
 import { warmTikTok } from "./lib/tiktok";
 import { catById } from "./lib/cats";
-import { isNative } from "./lib/http";
+import { DesktopApp } from "./web/DesktopApp";
+import { SITE_NAME, type Site } from "./web/model";
 
-type Mode = "launcher" | "yt" | "tt";
+type Mode = "launcher" | "yt" | "tt" | Site;
 
 function Onboarding() {
   const p = usePrefs();
@@ -39,7 +40,7 @@ function Onboarding() {
   );
 }
 
-function Launcher({ onOpen }: { onOpen: (m: "yt" | "tt") => void }) {
+function Launcher({ onOpen }: { onOpen: (m: Exclude<Mode, "launcher">) => void }) {
   const p = usePrefs();
   const [settings, setSettings] = useState(false);
   const [cats, setCatsOpen] = useState(false);
@@ -119,6 +120,12 @@ function Launcher({ onOpen }: { onOpen: (m: "yt" | "tt") => void }) {
           </button>
         </div>
 
+        <div className="mt-4 grid grid-cols-3 gap-3">
+          {(["douyin", "bili", "kuaishou"] as const).map((site) => <button key={site} onClick={() => onOpen(site)} className="rounded-2xl bg-white/10 px-2 py-5 text-center ring-1 ring-white/10 active:bg-white/20">
+            <span className={`block text-lg font-bold ${site === "bili" ? "text-pink-400" : site === "kuaishou" ? "text-orange-400" : "text-cyan-300"}`}>{SITE_NAME[site]}</span>
+            <span className="mt-2 block text-[10px] text-white/45">电脑网页 · 手机体验</span>
+          </button>)}
+        </div>
         <div className="mt-6 rounded-2xl bg-white/5 p-4">
           <div className="flex items-center justify-between">
             <div className="text-sm font-medium">我喜欢的类型</div>
@@ -137,16 +144,10 @@ function Launcher({ onOpen }: { onOpen: (m: "yt" | "tt") => void }) {
         </div>
 
         <div className="mt-auto pt-8 text-center text-[11px] leading-relaxed text-white/30">
-          内容实时来自 YouTube / TikTok 电脑网页版 · 本机仅存几 KB 偏好
+          内容来自五个平台电脑网页 · 本机仅存有上限的精简列表与续播秒数
           <br />
           点赞、关注、订阅均只保存在本机
-          {!isNative && (
-            <div className="mt-3">
-              <a href="./LiteView-source.zip" download className="inline-block rounded-full bg-white/10 px-4 py-2 text-xs text-white/80">
-                ⬇ 下载 APK 源码包（用于 GitHub 打包）
-              </a>
-            </div>
-          )}
+
         </div>
       </div>
       <SettingsSheet open={settings} onClose={() => setSettings(false)} />
@@ -176,6 +177,7 @@ export default function App() {
       <Shell mode={mode} onExit={() => setMode("launcher")}>
         {mode === "tt" && <TikTokApp />}
         {mode === "yt" && <YouTubeApp />}
+        {(mode === "douyin" || mode === "bili" || mode === "kuaishou") && <DesktopApp key={mode} site={mode} />}
       </Shell>
     </div>
   );

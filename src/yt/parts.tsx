@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
-import { MoreVertical, ThumbsDown, Clock, Share2, Loader2 } from "lucide-react";
+import { MoreVertical, ThumbsDown, Clock, Share2, Loader2, ListPlus } from "lucide-react";
 import { YTVideo, ytThumb, ytWatch, ytComments, type YTComment } from "../lib/youtube";
 import { usePrefs, toggleItem, addToSet, bump, type YTMini } from "../lib/store";
 import { Avatar, Img, Sheet } from "../components/ui";
-import { share } from "../lib/format";
+import { PlaylistChoices } from "./Playlists";
+import { positionOf } from "../lib/progress";
+import { share, formatClock } from "../lib/format";
 
-export const toMini = (v: YTVideo): YTMini => ({ id: v.id, title: v.title, channel: v.channel, handle: v.handle, avatar: v.avatar, dur: v.dur, views: v.views, short: v.short, cat: v.cat });
+export const toMini = (v: YTVideo): YTMini => ({ id: v.id, title: v.title.slice(0, 120), channel: v.channel.slice(0, 48), handle: v.handle?.slice(0, 100), avatar: v.avatar && v.avatar.length < 280 ? v.avatar : undefined, dur: v.dur?.slice(0, 16), views: v.views?.slice(0, 32), short: v.short, cat: v.cat });
 export const fromMini = (m: YTMini): YTVideo => ({ ...m });
 export const ytUrl = (id: string) => `https://www.youtube.com/watch?v=${id}`;
 
@@ -17,7 +19,8 @@ export interface Handlers {
 
 export function VideoCard({ v, onOpen, onChannel, compact: small }: { v: YTVideo; compact?: boolean } & Pick<Handlers, "onOpen" | "onChannel">) {
   const p = usePrefs();
-  const [menu, setMenu] = useState(false);
+  const [menu, setMenu] = useState<"more" | "lists" | null>(null);
+  const progress = positionOf(`yt:${v.id}`);
   const saved = p.ytSaved.some((x) => x.id === v.id);
   const meta = [v.channel, v.views, v.published].filter(Boolean).join(" · ");
 
@@ -31,6 +34,7 @@ export function VideoCard({ v, onOpen, onChannel, compact: small }: { v: YTVideo
         <button onClick={() => onOpen(v)} className="min-w-0 flex-1 text-left">
           <div className="line-clamp-2 text-[13.5px] font-medium leading-snug">{v.title}</div>
           <div className="mt-1 line-clamp-2 text-xs text-white/55">{meta}</div>
+          {progress > 0 && <div className="mt-1 text-xs text-sky-300">续播 {formatClock(progress)}</div>}
         </button>
       </div>
     );
@@ -40,6 +44,7 @@ export function VideoCard({ v, onOpen, onChannel, compact: small }: { v: YTVideo
     <div className="relative">
       <button onClick={() => onOpen(v)} className="relative block aspect-video w-full overflow-hidden bg-zinc-800 sm:rounded-xl">
         <Img src={ytThumb(v.id)} className="h-full w-full object-cover" />
+        {progress > 0 && <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 text-xs">续播 {formatClock(progress)}</span>}
         {v.dur && <span className="absolute bottom-2 right-2 rounded bg-black/80 px-1.5 py-0.5 text-xs font-medium">{v.dur}</span>}
       </button>
       <div className="flex gap-3 px-3 pb-1 pt-3">
@@ -50,11 +55,13 @@ export function VideoCard({ v, onOpen, onChannel, compact: small }: { v: YTVideo
           <div className="line-clamp-2 text-[15px] font-medium leading-snug">{v.title}</div>
           <div className="mt-0.5 line-clamp-1 text-xs text-white/55">{meta}</div>
         </button>
-        <button onClick={() => setMenu(true)} className="-mr-1 h-8 w-8 shrink-0 rounded-full p-1.5 active:bg-white/10">
+        <button aria-label="更多操作" onClick={() => setMenu("more")} className="-mr-1 h-8 w-8 shrink-0 rounded-full p-1.5 active:bg-white/10">
           <MoreVertical className="h-5 w-5" />
         </button>
       </div>
-      <Sheet open={menu} onClose={() => setMenu(false)} title="更多" height="40%" z={80}>
+      <Sheet open={!!menu} onClose={() => setMenu(null)} title={menu === "lists" ? "保存到播放列表" : "更多"} height={menu === "lists" ? "min(82%, 530px)" : "min(90%, 320px)"} z={80}>
+        {menu === "lists" ? <PlaylistChoices video={toMini(v)} /> : <>
+        <MenuItem icon={<ListPlus className="h-5 w-5" />} label="保存到播放列表" onClick={() => setMenu("lists")} />
         <MenuItem
           icon={<Clock className="h-5 w-5" />}
           label={saved ? "从「稍后观看」移除" : "保存到「稍后观看」"}
@@ -74,6 +81,7 @@ export function VideoCard({ v, onOpen, onChannel, compact: small }: { v: YTVideo
           }}
         />
         <MenuItem icon={<Share2 className="h-5 w-5" />} label="分享" onClick={() => share(v.title, ytUrl(v.id))} />
+        </>}
       </Sheet>
     </div>
   );

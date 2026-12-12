@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { PROGRESS_KEY, resetPositions, trackSavedVideos, type DesktopSite, type MediaKey } from "./progress";
 
 /**
  * 极简偏好存储（localStorage，几 KB）：
@@ -30,6 +31,22 @@ export interface Follow {
   avatar?: string;
 }
 
+export interface YTList {
+  id: string;
+  name: string;
+  ids: string[];
+}
+export interface WebMini {
+  id: string;
+  author: string;
+  title: string;
+  cover?: string;
+  duration?: number;
+}
+
+type WebMark = "favorite" | "later";
+type WebEntry = WebMini & Partial<Record<WebMark, boolean>>;
+
 export interface Prefs {
   onboarded: boolean;
   cats: string[];
@@ -37,12 +54,18 @@ export interface Prefs {
   region: string;
   sound: boolean;
   ytLikes: YTMini[];
-  ytSaved: YTMini[];
+  ytSaved: YTMini[]; // existing watch-later list
+  ytLists: YTList[];
+  ytListVideos: Record<string, YTMini>;
+  ytSpeed: number;
+  ytCustomSpeeds: number[];
+  webSaved: Record<DesktopSite, WebEntry[]>;
   ytHistory: YTMini[];
   ytSubs: Follow[];
   ytDislikes: string[];
   ttLikes: TTMini[];
   ttFavs: TTMini[];
+  ttLater: TTMini[];
   ttFollows: Follow[];
   ttHidden: string[];
   ttSearchHistory: string[];
@@ -51,7 +74,7 @@ export interface Prefs {
 }
 
 const KEY = "liteview.prefs.v1";
-const CAPS = { ytLikes: 120, ytSaved: 120, ytHistory: 40, ytSubs: 60, ytDislikes: 100, ttLikes: 80, ttFavs: 80, ttFollows: 60, ttHidden: 150, ttSearchHistory: 20, ttCustomSpeeds: 8 };
+const CAPS = { ytLikes: 120, ytSaved: 120, ytHistory: 40, ytSubs: 60, ytDislikes: 100, ttLikes: 80, ttFavs: 80, ttLater: 80, ttFollows: 60, ttHidden: 150, ttSearchHistory: 20, customSpeeds: 8, ytLists: 12, listItems: 80, webSaved: 80 };
 
 const defaults: Prefs = {
   onboarded: false,
@@ -61,11 +84,17 @@ const defaults: Prefs = {
   sound: true,
   ytLikes: [],
   ytSaved: [],
+  ytLists: [{ id: "favorites", name: "收藏", ids: [] }],
+  ytListVideos: {},
+  ytSpeed: 1,
+  ytCustomSpeeds: [],
+  webSaved: { douyin: [], bili: [], kuaishou: [] },
   ytHistory: [],
   ytSubs: [],
   ytDislikes: [],
   ttLikes: [],
   ttFavs: [],
+  ttLater: [],
   ttFollows: [],
   ttHidden: [],
   ttSearchHistory: [],
@@ -85,24 +114,41 @@ function load(): Prefs {
 
 let state: Prefs = load();
 const subs = new Set<() => void>();
-let timer: number | undefined;
+let timer: ReturnType<typeof setTimeout> | undefined;
 
-function persist() {
-  window.clearTimeout(timer);
-  timer = window.setTimeout(() => {
-    try {
-      localStorage.setItem(KEY, JSON.stringify(state));
-    } catch {
-      /* ignore */
-    }
-  }, 250);
+function syncTracked() {
+  const keys = new Set<MediaKey>();
+  for (const v of [...state.ttFavs, ...state.ttLater]) keys.add(`tt:${v.id}`);
+  for (const v of state.ytSaved) keys.add(`yt:${v.id}`);
+  for (const l of state.ytLists) for (const id of l.ids) keys.add(`yt:${id}`);
+  for (const site of Object.keys(state.webSaved) as DesktopSite[]) {
+    for (const v of state.webSaved[site]) keys.add(`${site}:${v.id}`);
+  }
+  trackSavedVideos(keys);
+}
+syncTracked();
+
+function flushPrefs() {
+  if (!timer) return;
+  clearTimeout(timer);
+  timer = undefined;
+  try {
+    localStorage.setItem(KEY, JSON.stringify(state));
+  } catch { /* preferences still work in memory */ }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushPrefs);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) flushPrefs(); });
 }
 
 export function setPrefs(patch: Partial<Prefs> | ((p: Prefs) => Partial<Prefs>)) {
   const p = typeof patch === "function" ? patch(state) : patch;
   state = { ...state, ...p };
+  if (p.ttFavs || p.ttLater || p.ytSaved || p.ytLists || p.webSaved) syncTracked();
   subs.forEach((f) => f());
-  persist();
+  clearTimeout(timer);
+  timer = setTimeout(flushPrefs, 250);
 }
 
 export function usePrefs(): Prefs {
@@ -117,7 +163,7 @@ export function usePrefs(): Prefs {
 
 export const getPrefs = () => state;
 
-type ListKey = "ytLikes" | "ytSaved" | "ytHistory" | "ytSubs" | "ttLikes" | "ttFavs" | "ttFollows";
+type ListKey = "ytLikes" | "ytSaved" | "ytHistory" | "ytSubs" | "ttLikes" | "ttFavs" | "ttLater" | "ttFollows";
 
 /** 切换：存在则移除，不存在则加到最前面 */
 export function toggleItem<T extends { id: string }>(key: ListKey, item: T) {
@@ -156,34 +202,82 @@ export function clearTTSearchHistory() {
   setPrefs({ ttSearchHistory: [] });
 }
 
-export const TT_PRESET_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3] as const;
+// One compact copy per video across custom lists, regardless of how many contain it.
+function writeLists(lists: YTList[], item?: YTMini) {
+  const catalog = { ...state.ytListVideos };
+  if (item) {
+    const { id, title, channel, handle, dur, short, cat } = item;
+    catalog[id] = { id, title: title.slice(0, 120), channel: channel.slice(0, 48), handle: handle?.slice(0, 100), dur, short, cat };
+  }
+  const used = new Set(lists.flatMap((l) => l.ids));
+  for (const id of Object.keys(catalog)) if (!used.has(id)) delete catalog[id];
+  setPrefs({ ytLists: lists, ytListVideos: catalog });
+}
 
-export function clampTTSpeed(raw: number): number {
+/** Returns an inline validation message, or an empty string on success. */
+export function editYTList(input: string, id?: string, initial?: YTMini): string {
+  const name = input.trim();
+  if (!name || name.length > 28) return "请输入 1–28 个字符的列表名称";
+  if (id === "favorites") return "内置列表不可改名";
+  if (["稍后观看", "观看记录", "赞过的视频", ...state.ytLists.filter((l) => l.id !== id).map((l) => l.name)]
+    .some((n) => n.toLowerCase() === name.toLowerCase())) return "这个名称已经用过了";
+  if (id) {
+    writeLists(state.ytLists.map((l) => l.id === id ? { ...l, name } : l));
+  } else {
+    if (state.ytLists.length > CAPS.ytLists) return `最多创建 ${CAPS.ytLists} 个自定义列表`;
+    const list = { id: `list-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name, ids: initial ? [initial.id] : [] };
+    writeLists([...state.ytLists, list], initial);
+  }
+  return "";
+}
+
+export function deleteYTList(id: string) {
+  if (id !== "favorites") writeLists(state.ytLists.filter((l) => l.id !== id));
+}
+
+export function toggleYTList(id: string, item: YTMini) {
+  const list = state.ytLists.find((l) => l.id === id);
+  if (!list) return;
+  const removing = list.ids.includes(item.id);
+  const ids = removing ? list.ids.filter((v) => v !== item.id) : [item.id, ...list.ids].slice(0, CAPS.listItems);
+  writeLists(state.ytLists.map((l) => l === list ? { ...list, ids } : l), removing ? undefined : item);
+}
+
+export function toggleWebMark(site: DesktopSite, item: WebMini, mark: WebMark) {
+  const list = state.webSaved[site];
+  const existing = list.find((x) => x.id === item.id);
+  const { id, title, author, duration, cover } = item;
+  // Never spread a full player object into preferences (temporary CDN URLs can be huge).
+  const entry: WebEntry = existing || {
+    id, title: title.slice(0, 100), author: author.slice(0, 48), duration,
+    cover: cover && cover.length <= 384 && cover.startsWith("https://") ? cover : undefined,
+  };
+  const changed = { ...entry, [mark]: !entry[mark] };
+  const rest = list.filter((v) => v.id !== id);
+  if (changed.favorite || changed.later) rest.unshift(changed);
+  setPrefs({ webSaved: { ...state.webSaved, [site]: rest.slice(0, CAPS.webSaved) } });
+}
+
+export const PRESET_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+export type SpeedSite = "tt" | "yt";
+
+export function clampSpeed(raw: number): number {
   if (!Number.isFinite(raw)) return 1;
-  const clamped = Math.max(0.25, Math.min(4, raw));
-  return Math.round(clamped * 100) / 100;
+  return Math.round(Math.max(0.25, Math.min(4, raw)) * 100) / 100;
 }
 
-export function setTTSpeed(rate: number) {
-  setPrefs({ ttSpeed: clampTTSpeed(rate) });
-}
-
-export function saveTTCustomSpeed(rate: number) {
-  const r = clampTTSpeed(rate);
-  const isPreset = (TT_PRESET_SPEEDS as readonly number[]).some((x) => Math.abs(x - r) < 0.005);
-  setPrefs((p) => {
-    const existing = (p.ttCustomSpeeds || []).filter((x) => Math.abs(x - r) >= 0.005);
-    const next = isPreset ? existing : [r, ...existing].slice(0, CAPS.ttCustomSpeeds);
-    return { ttSpeed: r, ttCustomSpeeds: next };
-  });
-}
-
-export function removeTTCustomSpeed(rate: number) {
-  setPrefs((p) => {
-    const next = (p.ttCustomSpeeds || []).filter((x) => Math.abs(x - rate) >= 0.005);
-    const cur = Math.abs((p.ttSpeed || 1) - rate) < 0.005 ? 1 : p.ttSpeed || 1;
-    return { ttCustomSpeeds: next, ttSpeed: cur };
-  });
+export function setSpeed(site: SpeedSite, raw: number, action: "select" | "save" | "remove" = "select") {
+  const rate = clampSpeed(raw);
+  const speedKey = `${site}Speed` as const;
+  const listKey = `${site}CustomSpeeds` as const;
+  const rest = state[listKey].filter((x) => x !== rate);
+  if (action === "remove") {
+    setPrefs({ [listKey]: rest, [speedKey]: state[speedKey] === rate ? 1 : state[speedKey] });
+  } else if (action === "save" && !PRESET_SPEEDS.includes(rate)) {
+    setPrefs({ [speedKey]: rate, [listKey]: [rate, ...rest].slice(0, CAPS.customSpeeds) });
+  } else {
+    setPrefs({ [speedKey]: rate });
+  }
 }
 
 /** 用户的互动会悄悄调整兴趣权重（"记住喜欢类型"） */
@@ -200,6 +294,9 @@ export function setCats(cats: string[]) {
 }
 
 export function resetAll() {
+  clearTimeout(timer);
+  timer = undefined;
+  resetPositions();
   try {
     localStorage.removeItem(KEY);
   } catch {
@@ -211,7 +308,7 @@ export function resetAll() {
 
 export function storageBytes(): number {
   try {
-    return (localStorage.getItem(KEY) || "").length * 2;
+    return ((localStorage.getItem(KEY) || "").length + (localStorage.getItem(PROGRESS_KEY) || "").length) * 2;
   } catch {
     return 0;
   }

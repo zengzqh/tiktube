@@ -1,18 +1,23 @@
 import { useEffect, useState } from "react";
-import { ChevronLeft, ThumbsUp, ThumbsDown, Share2, Clock, ExternalLink, ChevronDown, MessageSquare, Check } from "lucide-react";
-import { YTVideo, YTWatch, ytWatch, ytEmbedUrl } from "../lib/youtube";
+import { ChevronLeft, ThumbsUp, ThumbsDown, Share2, Clock, ExternalLink, ChevronDown, MessageSquare, Check, Gauge, ListPlus } from "lucide-react";
+import { YTVideo, YTWatch, ytWatch } from "../lib/youtube";
 import { usePrefs, toggleItem, pushHistory, bump, addToSet, removeFromSet } from "../lib/store";
+import { Player } from "./Player";
+import { PlaylistSheet } from "./Playlists";
+import { SpeedSheet, formatSpeed } from "../components/SpeedSheet";
 import { Avatar, Spinner } from "../components/ui";
 import { goBack } from "../lib/nav";
 import { share, openExternal } from "../lib/format";
 import { CommentsSheet, VideoCard, toMini, ytUrl, type Handlers } from "./parts";
 
-export function Watch({ video, onOpen, onChannel }: { video: YTVideo } & Pick<Handlers, "onOpen" | "onChannel">) {
+export function Watch({ video, active, onOpen, onChannel }: { video: YTVideo; active: boolean } & Pick<Handlers, "onOpen" | "onChannel">) {
   const p = usePrefs();
   const [info, setInfo] = useState<YTWatch | null>(null);
   const [err, setErr] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [comments, setComments] = useState(false);
+  const [speed, setSpeed] = useState(false);
+  const [lists, setLists] = useState(false);
   const [n, setN] = useState(0);
 
   useEffect(() => {
@@ -47,8 +52,8 @@ export function Watch({ video, onOpen, onChannel }: { video: YTVideo } & Pick<Ha
   return (
     <div className="flex h-full flex-col bg-[#0f0f0f]">
       <div className="safe-top relative shrink-0 bg-black">
-        <div className="relative aspect-video w-full">
-          <iframe key={video.id} src={ytEmbedUrl(video.id, { muted: !p.sound })} title={title} allow="autoplay; encrypted-media; picture-in-picture; fullscreen; accelerometer; gyroscope" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" className="absolute inset-0 h-full w-full border-0" />
+        <div className="relative mx-auto aspect-video max-h-[65dvh] w-full">
+          {active && <Player key={video.id} video={video} muted={!p.sound} />}
         </div>
         <button onClick={goBack} className="absolute left-1 top-[calc(env(safe-area-inset-top)+4px)] z-10 rounded-full bg-black/50 p-1.5 backdrop-blur" aria-label="返回">
           <ChevronLeft className="h-5 w-5" />
@@ -92,6 +97,15 @@ export function Watch({ video, onOpen, onChannel }: { video: YTVideo } & Pick<Ha
         </div>
 
         <div className="flex gap-2 overflow-x-auto px-3 pb-3">
+          <Pill on={p.ytSpeed !== 1} onClick={() => setSpeed(true)}>
+            <Gauge className="h-4 w-4" /> 倍速 {formatSpeed(p.ytSpeed)}
+          </Pill>
+          <Pill on={p.ytLists.some((l) => l.ids.includes(video.id))} onClick={() => setLists(true)}>
+            <ListPlus className="h-4 w-4" /> 播放列表
+          </Pill>
+          <Pill on={saved} onClick={() => toggleItem("ytSaved", toMini(video))}>
+            <Clock className="h-4 w-4" /> {saved ? "已加入稍后观看" : "稍后观看"}
+          </Pill>
           <Pill
             on={liked}
             onClick={() => {
@@ -118,9 +132,6 @@ export function Watch({ video, onOpen, onChannel }: { video: YTVideo } & Pick<Ha
           </Pill>
           <Pill onClick={() => share(title, ytUrl(video.id))}>
             <Share2 className="h-4 w-4" /> 分享
-          </Pill>
-          <Pill on={saved} onClick={() => toggleItem("ytSaved", toMini(video))}>
-            <Clock className="h-4 w-4" /> {saved ? "已保存" : "稍后观看"}
           </Pill>
           <Pill onClick={() => openExternal(ytUrl(video.id))}>
             <ExternalLink className="h-4 w-4" /> 网页打开
@@ -155,6 +166,8 @@ export function Watch({ video, onOpen, onChannel }: { video: YTVideo } & Pick<Ha
         </div>
       </div>
 
+      <SpeedSheet site="yt" open={speed} onClose={() => setSpeed(false)} />
+      <PlaylistSheet video={toMini(video)} open={lists} onClose={() => setLists(false)} />
       <CommentsSheet open={comments} onClose={() => setComments(false)} videoId={video.id} token={info?.commentToken} count={info?.commentCount} />
     </div>
   );

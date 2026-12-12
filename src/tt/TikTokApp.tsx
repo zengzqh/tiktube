@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, Home, Compass, Plus, Bookmark, User, Search, Heart, Play, Settings, Check, RefreshCw, BadgeCheck, WifiOff } from "lucide-react";
-import { TTFeed, TTVideo, TTUser, ttCreator, ttFollowingFeed, warmTikTok } from "../lib/tiktok";
+import { TTFeed, TTVideo, TTUser, ttCreator, ttFollowingFeed, ttHashtag, ttSearchVideos, warmTikTok } from "../lib/tiktok";
 import { usePrefs, toggleItem, bump, type TTMini } from "../lib/store";
 import { CATS, catById } from "../lib/cats";
-import { compact } from "../lib/format";
+import { useCleanScreen } from "../lib/useCleanScreen";
+import { positionOf } from "../lib/progress";
+import { Channels } from "../components/Channels";
+import { compact, formatClock } from "../lib/format";
 import { isNative } from "../lib/http";
 import { DEMO_TT } from "../lib/demo";
 import { goBack, useLayer } from "../lib/nav";
@@ -38,10 +41,62 @@ function ErrorBox({ onRetry }: { onRetry: () => void }) {
 /** 将 TTMini（收藏/喜欢的精简条目）还原为 TTVideo，播放时再现场取播放地址 */
 const fromMini = (m: TTMini): TTVideo => ({ id: m.id, author: m.author, desc: m.desc, cover: m.cover, cat: m.cat });
 
+const topics = [
+  ...CATS.map((c) => ({ id: c.id, name: c.zh })),
+  { id: "fashion", name: "时尚" }, { id: "art", name: "艺术" }, { id: "vlog", name: "生活" },
+  { id: "outdoors", name: "户外" }, { id: "entertainment", name: "娱乐" }, { id: "nature", name: "自然" },
+];
+const tags: Record<string, string> = { game: "gaming", car: "cars", edu: "learnontiktok", movie: "movies" };
+
+/** Topic feed comes from the desktop hashtag page, not from the preference picker. */
+function useTopic(id: string) {
+  const [videos, setVideos] = useState<TTVideo[]>([]);
+  const [loading, setLoading] = useState(false);
+  const request = useRef({ busy: false, cursor: "0" });
+  const more = useCallback(async () => {
+    const job = request.current;
+    if (!job.cursor || job.busy || !topics.some((c) => c.id === id)) return;
+    job.busy = true;
+    setLoading(true);
+    const append = (batch: { videos: TTVideo[] }) => {
+      if (job !== request.current) return;
+      setVideos((old) => {
+        const seen = new Set(old.map((v) => v.id));
+        return [...old, ...batch.videos.filter((v) => !seen.has(v.id)).map((v) => ({ ...v, cat: id }))];
+      });
+    };
+    const tag = tags[id] || id;
+    try {
+      const page = await ttHashtag(tag, job.cursor, append);
+      if (job !== request.current) return;
+      if (!page.videos.length && job.cursor === "0") append(await ttSearchVideos(tag));
+      else append(page);
+      job.cursor = page.hasMore && page.cursor && page.cursor !== job.cursor ? page.cursor : "";
+    } catch { /* the empty state offers retry */ }
+    finally {
+      job.busy = false;
+      if (job === request.current) setLoading(false);
+    }
+  }, [id]);
+  const retry = () => {
+    request.current = { busy: false, cursor: "0" };
+    setVideos([]);
+    setLoading(false);
+    void more();
+  };
+  useEffect(() => {
+    retry();
+    return () => { request.current = { busy: false, cursor: "" }; };
+  }, [id]);
+  return { videos, loading, more, retry };
+}
+
 export function TikTokApp() {
   const p = usePrefs();
   const [tab, setTab] = useState<Tab>("home");
-  const [homeTab, setHomeTab] = useState<"follow" | "foryou">("foryou");
+  const [homeTab, setHomeTab] = useState("foryou");
+  const topic = useTopic(homeTab);
+  const screen = useCleanScreen();
   const [stack, setStack] = useState<Route[]>([]);
   const [soundOn, setSoundOn] = useState(p.sound);
   const [catsOpen, setCatsOpen] = useState(false);
@@ -130,21 +185,25 @@ export function TikTokApp() {
   const openTag = (name: string) => push({ t: "tag", name });
   const openFeed = (title: string, vs: TTVideo[], start: number) => push({ t: "feed", title, videos: vs, start });
   const covered = stack.length > 0;
+  const homeVideos = homeTab === "foryou" ? videos : homeTab === "follow" ? follow : topic.videos;
+  const cleanHome = screen.clean && tab === "home" && !covered && homeVideos.length > 0 && (homeTab !== "follow" || p.ttFollows.length > 0);
 
   return (
     <div className="absolute inset-0 z-40 flex flex-col bg-black text-white">
       <div className="relative min-h-0 flex-1">
         {/* 首页 */}
         <div className={`absolute inset-0 ${tab === "home" ? "" : "hidden"}`}>
-          {homeTab === "foryou" ? (
-            <VideoFeed videos={videos} active={tab === "home" && !covered} loading={loading} bottomInset={24} onNeedMore={loadMore} onCreator={openCreator} onTag={openTag} soundOn={soundOn} setSoundOn={setSoundOn} empty={failed ? <ErrorBox onRetry={refresh} /> : null} />
-          ) : p.ttFollows.length === 0 ? (
+          {homeTab === "follow" && p.ttFollows.length === 0 ? (
             <Empty icon={<User className="h-12 w-12" />} title="还没有关注任何人" desc="在推荐里点头像下的 + 即可关注创作者，这里会按最新发布排列他们的视频。" />
           ) : (
-            <VideoFeed videos={follow} active={tab === "home" && !covered} loading={followLoading} bottomInset={24} onCreator={openCreator} onTag={openTag} soundOn={soundOn} setSoundOn={setSoundOn} empty={<ErrorBox onRetry={() => setHomeTab("foryou")} />} />
+            <VideoFeed key={homeTab} {...screen} videos={homeVideos} active={tab === "home" && !covered}
+              loading={homeTab === "foryou" ? loading : homeTab === "follow" ? followLoading : topic.loading}
+              onNeedMore={homeTab === "foryou" ? loadMore : homeTab === "follow" ? undefined : topic.more}
+              onCreator={openCreator} onTag={openTag} soundOn={soundOn} setSoundOn={setSoundOn}
+              empty={homeTab === "foryou" && !failed ? null : <ErrorBox onRetry={homeTab === "foryou" ? refresh : homeTab === "follow" ? () => setHomeTab("foryou") : topic.retry} />} />
           )}
           {/* 顶部栏 */}
-          <div className="safe-top pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between px-3 pt-2">
+          {!cleanHome && <div className="safe-top pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between px-3 pt-2">
             <button onClick={goBack} className="pointer-events-auto rounded-full bg-black/30 p-2 backdrop-blur" aria-label="返回主页">
               <ChevronLeft className="h-5 w-5" />
             </button>
@@ -155,11 +214,12 @@ export function TikTokApp() {
                   {homeTab === t && <span className="absolute inset-x-0 -bottom-0.5 mx-auto h-[3px] w-6 rounded bg-white" />}
                 </button>
               ))}
+              <Channels compact channels={topics} value={homeTab} onSelect={setHomeTab} />
             </div>
             <button onClick={() => push({ t: "search" })} className="pointer-events-auto rounded-full bg-black/30 p-2 backdrop-blur" aria-label="搜索">
               <Search className="h-5 w-5" />
             </button>
-          </div>
+          </div>}
         </div>
 
         {tab === "discover" && <Discover onCat={(id) => push({ t: "cat", id })} onSearch={() => push({ t: "search" })} onCreator={openCreator} />}
@@ -170,7 +230,7 @@ export function TikTokApp() {
         {stack.map((r, i) => (
           <Overlay key={i} onClose={pop}>
             {r.t === "creator" && <Creator id={r.id} onOpen={openFeed} />}
-            {r.t === "feed" && <FeedPage title={r.title} videos={r.videos} start={r.start} onCreator={openCreator} onTag={openTag} soundOn={soundOn} setSoundOn={setSoundOn} />}
+            {r.t === "feed" && <FeedPage {...screen} active={i === stack.length - 1} title={r.title} videos={r.videos} start={r.start} onCreator={openCreator} onTag={openTag} soundOn={soundOn} setSoundOn={setSoundOn} />}
             {r.t === "cat" && <CatPage id={r.id} onOpen={openFeed} onCreator={openCreator} />}
             {r.t === "tag" && <TagPage name={r.name} onOpen={openFeed} />}
             {r.t === "search" && <SearchPage initialQuery={r.q} onOpen={openFeed} onCreator={openCreator} onTag={openTag} />}
@@ -179,7 +239,7 @@ export function TikTokApp() {
       </div>
 
       {/* 底部导航 */}
-      <nav className="safe-bottom z-30 flex shrink-0 items-center border-t border-white/10 bg-black" style={{ height: `calc(${NAV_H}px + env(safe-area-inset-bottom))` }}>
+      {!cleanHome && !covered && <nav className="safe-bottom z-30 flex shrink-0 items-center border-t border-white/10 bg-black" style={{ height: `calc(${NAV_H}px + env(safe-area-inset-bottom))` }}>
         <NavBtn on={tab === "home"} onClick={() => setTab("home")} icon={<Home className="h-6 w-6" />} label="首页" />
         <NavBtn on={tab === "discover"} onClick={() => setTab("discover")} icon={<Compass className="h-6 w-6" />} label="发现" />
         <button onClick={() => setCatsOpen(true)} className="flex flex-1 justify-center" aria-label="选择喜欢的类型">
@@ -193,7 +253,7 @@ export function TikTokApp() {
         </button>
         <NavBtn on={tab === "saved"} onClick={() => setTab("saved")} icon={<Bookmark className="h-6 w-6" />} label="收藏" />
         <NavBtn on={tab === "me"} onClick={() => setTab("me")} icon={<User className="h-6 w-6" />} label="我" />
-      </nav>
+      </nav>}
 
       <CatSheet open={catsOpen} onClose={() => setCatsOpen(false)} />
       <SettingsSheet open={settings} onClose={() => setSettings(false)} />
@@ -245,6 +305,8 @@ function VideoGrid({ videos, onPick, showLikes }: { videos: TTVideo[]; onPick: (
       {videos.map((v, i) => (
         <button key={v.id} onClick={() => onPick(i)} className="relative aspect-[3/4] overflow-hidden bg-zinc-900">
           <Img src={v.cover} className="h-full w-full object-cover" />
+          {!v.cover && <div className="absolute inset-x-2 top-1/4 line-clamp-3 text-sm">{v.desc || `@${v.author}`}</div>}
+          {positionOf(`tt:${v.id}`) > 0 && <span className="absolute left-1 top-1 rounded bg-black/70 px-1 text-[11px]">续播 {formatClock(positionOf(`tt:${v.id}`))}</span>}
           <div className="absolute inset-x-0 bottom-0 flex items-center gap-1 bg-gradient-to-t from-black/70 to-transparent px-1.5 pb-1 pt-4 text-[12px] font-medium">
             {showLikes ? <Heart className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 fill-white" />}
             {v.plays !== undefined ? compact(v.plays) : ""}
@@ -256,6 +318,7 @@ function VideoGrid({ videos, onPick, showLikes }: { videos: TTVideo[]; onPick: (
 }
 
 function FeedPage({
+  active, clean, setClean,
   title,
   videos,
   start,
@@ -264,6 +327,9 @@ function FeedPage({
   soundOn,
   setSoundOn,
 }: {
+  active: boolean;
+  clean: boolean;
+  setClean: (clean: boolean) => void;
   title: string;
   videos: TTVideo[];
   start: number;
@@ -274,13 +340,13 @@ function FeedPage({
 }) {
   return (
     <div className="relative h-full">
-      <VideoFeed videos={videos} startIndex={start} bottomInset={24} onCreator={onCreator} onTag={onTag} soundOn={soundOn} setSoundOn={setSoundOn} />
-      <div className="safe-top pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-2 px-2 pt-2">
+      <VideoFeed active={active} clean={clean} setClean={setClean} videos={videos} startIndex={start} bottomInset={24} onCreator={onCreator} onTag={onTag} soundOn={soundOn} setSoundOn={setSoundOn} />
+      {!clean && <div className="safe-top pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-2 px-2 pt-2">
         <button onClick={goBack} className="pointer-events-auto rounded-full bg-black/30 p-2 backdrop-blur">
           <ChevronLeft className="h-5 w-5" />
         </button>
         <div className="truncate text-sm font-medium drop-shadow">{title}</div>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -458,20 +524,21 @@ function Discover({ onCat, onSearch, onCreator }: { onCat: (id: string) => void;
 
 function Saved({ onOpen }: { onOpen: OpenFn }) {
   const p = usePrefs();
-  const [t, setT] = useState<"fav" | "like">("fav");
-  const list = (t === "fav" ? p.ttFavs : p.ttLikes).map(fromMini);
+  const [t, setT] = useState<"fav" | "like" | "later">("fav");
+  const labels = { fav: "收藏", later: "稍后观看", like: "喜欢" };
+  const list = (t === "fav" ? p.ttFavs : t === "later" ? p.ttLater : p.ttLikes).map(fromMini);
   return (
     <div className="flex h-full flex-col bg-black">
       <div className="safe-top flex justify-center gap-10 border-b border-white/10 pt-4 text-[15px] font-semibold">
-        {(["fav", "like"] as const).map((k) => (
+        {(["fav", "later", "like"] as const).map((k) => (
           <button key={k} onClick={() => setT(k)} className={`relative pb-3 ${t === k ? "text-white" : "text-white/50"}`}>
-            {k === "fav" ? "收藏" : "喜欢"}
+            {labels[k]}
             {t === k && <span className="absolute inset-x-0 bottom-0 h-[2px] bg-white" />}
           </button>
         ))}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {list.length === 0 ? <Empty icon={<Bookmark className="h-12 w-12" />} title={t === "fav" ? "还没有收藏" : "还没有喜欢的视频"} desc="刷到喜欢的视频，点右侧的爱心或书签即可保存到这里。" /> : <VideoGrid videos={list} showLikes={t === "like"} onPick={(i) => onOpen(t === "fav" ? "我的收藏" : "我喜欢的", list, i)} />}
+        {list.length === 0 ? <Empty icon={<Bookmark className="h-12 w-12" />} title={`「${labels[t]}」里还没有视频`} desc={t === "later" ? "播放时点右侧的更多，选择「加入稍后观看」。" : "刷到喜欢的视频，点右侧的爱心或书签即可保存到这里。"} /> : <VideoGrid videos={list} showLikes={t === "like"} onPick={(i) => onOpen(labels[t], list, i)} />}
       </div>
     </div>
   );

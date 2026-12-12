@@ -1,30 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, Home, PlaySquare, Library, Search, Settings, Zap, Check, History, Clock, ThumbsUp, Users, SlidersHorizontal, WifiOff, RefreshCw, X, ArrowUpLeft, Play } from "lucide-react";
-import { YTVideo, YTPage, ytSearch, ytMore, ytSuggest, ytChannel, YTChannel } from "../lib/youtube";
-import { usePrefs, toggleItem, bump, pickCategory } from "../lib/store";
+import { ChevronLeft, Home, PlaySquare, Library, Search, Settings, Zap, Check, History, Clock, ThumbsUp, Users, SlidersHorizontal, WifiOff, RefreshCw, X, ArrowUpLeft, Play, Plus, Bookmark, ListVideo, Pencil, Trash2 } from "lucide-react";
+import { YTVideo, YTPage, ytSearch, ytMore, ytSuggest, ytChannel, YTChannel, ytTopics, ytTopic, type YTTopic } from "../lib/youtube";
+import { usePrefs, toggleItem, bump, pickCategory, deleteYTList, toggleYTList } from "../lib/store";
 import { CATS, catById } from "../lib/cats";
 import { pick, shuffle } from "../lib/format";
 import { isNative } from "../lib/http";
 import { DEMO_YT } from "../lib/demo";
 import { goBack, useLayer } from "../lib/nav";
 import { Avatar, Spinner, CatSheet } from "../components/ui";
+import { Channels } from "../components/Channels";
+import { EditListSheet } from "./Playlists";
 import { SettingsSheet } from "../components/SettingsSheet";
 import { VideoCard, ShortsShelf, SkeletonList, fromMini, type Handlers } from "./parts";
 import { Watch } from "./Watch";
 import { ShortsFeed } from "./Shorts";
 
 type Tab = "home" | "shorts" | "subs" | "library";
-type Route = { t: "watch"; v: YTVideo } | { t: "channel"; ref: string } | { t: "search"; q?: string } | { t: "shorts"; list: YTVideo[]; start: number } | { t: "list"; title: string; items: YTVideo[] };
+type Route = { t: "watch"; v: YTVideo } | { t: "channel"; ref: string } | { t: "search"; q?: string } | { t: "shorts"; list: YTVideo[]; start: number } | { t: "list"; id: string };
 
-const SUFFIX = ["", " 2025", " best", " new", " top", " compilation", " popular", " amazing"];
+const SUFFIX = ["", " best", " new", " top", " compilation", " popular", " amazing"];
 
 /** 拿到一批搜索结果：按"喜欢类型"权重选类别 + 随机关键词 */
-function useRecommender(kind: "video" | "short", chip: string) {
+function useRecommender(kind: "video" | "short", chip: string, topic?: YTTopic) {
   const [videos, setVideos] = useState<YTVideo[]>([]);
   const [shorts, setShorts] = useState<YTVideo[]>([]);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
-  const st = useRef({ gen: 0, seen: new Set<string>(), used: new Set<string>(), token: undefined as string | undefined, count: 0 });
+  const st = useRef({ gen: 0, browse: false, seen: new Set<string>(), used: new Set<string>(), token: undefined as string | undefined, count: 0 });
   const busy = useRef(false);
 
   const nextQuery = (catId: string) => {
@@ -48,7 +50,21 @@ function useRecommender(kind: "video" | "short", chip: string) {
       const jobs: Promise<YTPage>[] = [];
       const ids = CATS.map((c) => c.id);
       if (chip !== "all" && st.current.token && kind === "video") {
-        jobs.push(ytMore(st.current.token));
+        jobs.push(ytMore(st.current.token, st.current.browse));
+      } else if (topic && kind === "video") {
+        const batch = st.current;
+        const search = () => {
+          batch.browse = false;
+          const cat = catById(chip);
+          return ytSearch(cat ? nextQuery(chip) : topic.name);
+        };
+        if (!batch.count) {
+          jobs.push(ytTopic(topic).then((pg) => {
+            if (!pg.videos.length) return search();
+            batch.browse = true;
+            return pg;
+          }, search));
+        } else jobs.push(search());
       } else {
         const n = chip === "all" ? (st.current.count === 0 ? 3 : 2) : 1;
         const picked = new Set<string>();
@@ -73,14 +89,15 @@ function useRecommender(kind: "video" | "short", chip: string) {
       for (const r of res) {
         if (r.status !== "fulfilled") continue;
         if (chip !== "all") st.current.token = r.value.token;
-        const cat = chip !== "all" ? chip : undefined;
+        const cat = catById(chip)?.id;
         for (const v of r.value.videos) if (!st.current.seen.has(v.id)) (st.current.seen.add(v.id), vs.push({ ...v, cat: v.cat || cat }));
         for (const v of r.value.shorts) if (!st.current.seen.has(v.id)) (st.current.seen.add(v.id), ss.push({ ...v, cat: v.cat || cat }));
       }
       st.current.count++;
       const pool = kind === "short" ? [...ss, ...vs.filter((v) => v.short)] : vs.filter((v) => !v.short);
+      if (!pool.length && kind === "video") pool.push(...vs, ...ss);
       const shortsPool = kind === "short" ? [] : ss;
-      const anyOk = res.some((r) => r.status === "fulfilled");
+      const anyOk = pool.length > 0;
       if (!anyOk && st.current.count === 1) {
         if (!isNative) {
           const demo = DEMO_YT.map((v) => ({ ...v, short: kind === "short" }));
@@ -91,13 +108,15 @@ function useRecommender(kind: "video" | "short", chip: string) {
         setShorts((o) => [...o, ...shortsPool]);
       }
     } finally {
-      busy.current = false;
-      if (gen === st.current.gen) setLoading(false);
+      if (gen === st.current.gen) {
+        busy.current = false;
+        setLoading(false);
+      }
     }
-  }, [chip, kind]);
+  }, [chip, kind, topic]);
 
   const reset = useCallback(() => {
-    st.current = { gen: st.current.gen + 1, seen: new Set(), used: new Set(), token: undefined, count: 0 };
+    st.current = { gen: st.current.gen + 1, browse: false, seen: new Set(), used: new Set(), token: undefined, count: 0 };
     busy.current = false;
     setVideos([]);
     setShorts([]);
@@ -135,14 +154,30 @@ export function YouTubeApp() {
   const [settings, setSettings] = useState(false);
   const [chip, setChip] = useState("all");
 
-  const home = useRecommender("video", chip);
+  const [topics, setTopics] = useState<YTTopic[]>([]);
+  useEffect(() => {
+    let stale = false;
+    ytTopics().then((items) => { if (!stale) setTopics(items); }).catch(() => {});
+    return () => { stale = true; };
+  }, [p.region]);
+  const chips = useMemo(() => {
+    const ordered = [...CATS].sort((a, b) => Number(p.cats.includes(b.id)) - Number(p.cats.includes(a.id)));
+    const options = ordered.map((c) => ({ id: c.id, name: c.zh }));
+    for (const topic of topics) {
+      if (!options.some((c) => c.name === topic.name)) options.push({ id: `web:${topic.name}`, name: topic.name });
+    }
+    return [{ id: "all", name: "全部" }, ...options];
+  }, [p.cats, topics]);
+  const selected = chips.find((c) => c.id === chip);
+  const topic = chip === "all" || !selected ? undefined : topics.find((t) => t.name === selected.name) || selected;
+  const home = useRecommender("video", chip, topic);
   const sh = useRecommender("short", "all");
 
   useEffect(() => {
     home.reset();
-    setTimeout(home.more, 0);
+    void home.more();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chip]);
+  }, [chip, p.region]);
 
   const shortsStarted = useRef(false);
   useEffect(() => {
@@ -162,24 +197,18 @@ export function YouTubeApp() {
   };
   const covered = stack.length > 0;
 
-  const chips = useMemo(() => {
-    const liked = CATS.filter((c) => p.cats.includes(c.id));
-    const rest = CATS.filter((c) => !p.cats.includes(c.id));
-    return [...liked, ...rest];
-  }, [p.cats]);
-
   const shown = home.videos.filter((v) => !p.ytDislikes.includes(v.id));
 
   return (
     <div className="absolute inset-0 z-40 flex flex-col bg-[#0f0f0f] text-white">
-      {tab !== "shorts" && (
+      {!covered && tab !== "shorts" && (
         <header className="safe-top z-20 flex shrink-0 items-center justify-between bg-[#0f0f0f] px-3 py-2">
           <button onClick={goBack} className="flex items-center gap-1.5" aria-label="返回主页">
             <ChevronLeft className="h-5 w-5 text-white/60" />
             <span className="flex h-6 w-8 items-center justify-center rounded-md bg-red-600">
               <Play className="h-3.5 w-3.5 fill-white" />
             </span>
-            <span className="text-[19px] font-bold tracking-tight">LiteTube</span>
+            <span className="text-[19px] font-bold tracking-tight">YouTube</span>
           </button>
           <div className="flex items-center gap-1">
             <button onClick={() => push({ t: "search" })} className="rounded-full p-2 active:bg-white/10" aria-label="搜索">
@@ -198,17 +227,8 @@ export function YouTubeApp() {
       <main className="relative min-h-0 flex-1">
         {/* 首页 */}
         <div className={`absolute inset-0 flex flex-col ${tab === "home" ? "" : "hidden"}`}>
-          <div className="flex shrink-0 gap-2 overflow-x-auto bg-[#0f0f0f] px-3 pb-2.5 pt-1">
-            <Chip on={chip === "all"} onClick={() => setChip("all")}>
-              全部
-            </Chip>
-            {chips.map((c) => (
-              <Chip key={c.id} on={chip === c.id} onClick={() => setChip(c.id)} star={p.cats.includes(c.id)}>
-                {c.emoji} {c.zh}
-              </Chip>
-            ))}
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto" onScroll={(e) => nearEnd(e, () => !home.loading && home.videos.length > 0 && home.more())}>
+          <Channels channels={chips} value={chip} onSelect={setChip} />
+          <div key={chip} className="min-h-0 flex-1 overflow-y-auto" onScroll={(e) => nearEnd(e, () => !home.loading && home.videos.length > 0 && home.more())}>
             {home.failed && shown.length === 0 && <ErrorBox onRetry={() => (home.reset(), setTimeout(home.more, 0))} />}
             {shown.length === 0 && !home.failed && <SkeletonList />}
             <div className="space-y-5 pb-6">
@@ -239,44 +259,36 @@ export function YouTubeApp() {
         )}
 
         {tab === "subs" && <Subs h={h} />}
-        {tab === "library" && <LibraryTab h={h} onList={(title, items) => push({ t: "list", title, items })} onCats={() => setCatsOpen(true)} />}
+        {tab === "library" && <LibraryTab h={h} onList={(id) => push({ t: "list", id })} onCats={() => setCatsOpen(true)} />}
 
         {stack.map((r, i) => (
           <Overlay key={i} onClose={pop}>
-            {r.t === "watch" && <Watch key={r.v.id} video={r.v} onOpen={h.onOpen} onChannel={h.onChannel} />}
+            {r.t === "watch" && <Watch key={r.v.id} active={i === stack.length - 1} video={r.v} onOpen={h.onOpen} onChannel={h.onChannel} />}
             {r.t === "channel" && <ChannelPage ref_={r.ref} h={h} />}
             {r.t === "search" && <SearchPage initial={r.q} h={h} />}
             {r.t === "shorts" && (
               <div className="relative h-full">
-                <ShortsFeed list={r.list} start={r.start} bottomInset={12} soundOn={soundOn} setSoundOn={setSoundOn} />
+                <ShortsFeed active={i === stack.length - 1} list={r.list} start={r.start} bottomInset={12} soundOn={soundOn} setSoundOn={setSoundOn} />
                 <button onClick={goBack} className="safe-top absolute left-2 top-2 z-20 rounded-full bg-black/40 p-2 backdrop-blur">
                   <ChevronLeft className="h-5 w-5" />
                 </button>
               </div>
             )}
-            {r.t === "list" && <ListPage title={r.title} items={r.items} h={h} />}
+            {r.t === "list" && <ListPage id={r.id} h={h} />}
           </Overlay>
         ))}
       </main>
 
-      <nav className="safe-bottom z-30 flex shrink-0 items-center border-t border-white/10 bg-[#0f0f0f]" style={{ minHeight: 52 }}>
+      {!covered && <nav className="safe-bottom z-30 flex shrink-0 items-center border-t border-white/10 bg-[#0f0f0f]" style={{ minHeight: 52 }}>
         <NavBtn on={tab === "home"} onClick={() => setTab("home")} icon={<Home className="h-6 w-6" />} label="首页" />
         <NavBtn on={tab === "shorts"} onClick={() => setTab("shorts")} icon={<Zap className="h-6 w-6" />} label="Shorts" />
         <NavBtn on={tab === "subs"} onClick={() => setTab("subs")} icon={<PlaySquare className="h-6 w-6" />} label="订阅" />
         <NavBtn on={tab === "library"} onClick={() => setTab("library")} icon={<Library className="h-6 w-6" />} label="媒体库" />
-      </nav>
+      </nav>}
 
       <CatSheet open={catsOpen} onClose={() => setCatsOpen(false)} />
       <SettingsSheet open={settings} onClose={() => setSettings(false)} />
     </div>
-  );
-}
-
-function Chip({ on, onClick, children, star }: { on: boolean; onClick: () => void; children: React.ReactNode; star?: boolean }) {
-  return (
-    <button onClick={onClick} className={`shrink-0 rounded-lg px-3 py-1.5 text-[13px] font-medium ${on ? "bg-white text-black" : "bg-white/10"} ${star && !on ? "ring-1 ring-rose-500/60" : ""}`}>
-      {children}
-    </button>
   );
 }
 
@@ -306,16 +318,34 @@ function PageBar({ title, right }: { title: string; right?: React.ReactNode }) {
   );
 }
 
-function ListPage({ title, items, h }: { title: string; items: YTVideo[]; h: Handlers }) {
+function ListPage({ id, h }: { id: string; h: Handlers }) {
+  const p = usePrefs();
+  const [editing, setEditing] = useState(false);
+  const list = p.ytLists.find((l) => l.id === id);
+  const custom = list && id !== "favorites";
+  const title = list?.name || (id === "history" ? "观看记录" : id === "likes" ? "赞过的视频" : "稍后观看");
+  const items = list ? list.ids.map((key) => p.ytListVideos[key]).filter(Boolean)
+    : id === "history" ? p.ytHistory : id === "likes" ? p.ytLikes : p.ytSaved;
   return (
     <div className="flex h-full flex-col">
-      <PageBar title={title} />
+      <PageBar title={title} right={custom && <>
+        <button aria-label="重命名列表" onClick={() => setEditing(true)} className="p-3"><Pencil className="h-5 w-5" /></button>
+        <button aria-label="删除列表" onClick={() => {
+          if (confirm(`删除列表「${title}」？其他列表不受影响。`)) { deleteYTList(id); goBack(); }
+        }} className="p-3 text-red-400"><Trash2 className="h-5 w-5" /></button>
+      </>} />
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pb-8">
-        {items.length === 0 && <div className="py-20 text-center text-sm text-white/40">这里还是空的</div>}
+        {items.length === 0 && <div className="px-5 py-20 text-center text-sm text-white/50">这里还是空的{list && "，在视频下方点「播放列表」即可添加"}</div>}
         {items.map((v) => (
-          <VideoCard key={v.id} v={v} compact onOpen={h.onOpen} onChannel={h.onChannel} />
+          <div key={v.id} className="flex items-center">
+            <div className="min-w-0 flex-1">
+              <VideoCard v={v} compact onOpen={h.onOpen} onChannel={h.onChannel} />
+            </div>
+            {(list || id === "later") && <button aria-label={`从${title}移除`} onClick={() => list ? toggleYTList(id, v) : toggleItem("ytSaved", v)} className="shrink-0 p-3 text-white/55"><X className="h-4 w-4" /></button>}
+          </div>
         ))}
       </div>
+      <EditListSheet list={list} open={editing} onClose={() => setEditing(false)} />
     </div>
   );
 }
@@ -389,12 +419,13 @@ function Subs({ h }: { h: Handlers }) {
   );
 }
 
-function LibraryTab({ h, onList, onCats }: { h: Handlers; onList: (title: string, items: YTVideo[]) => void; onCats: () => void }) {
+function LibraryTab({ h, onList, onCats }: { h: Handlers; onList: (id: string) => void; onCats: () => void }) {
   const p = usePrefs();
+  const [creating, setCreating] = useState(false);
   const Row = ({ icon, label, count, onClick }: { icon: React.ReactNode; label: string; count: number; onClick: () => void }) => (
     <button onClick={onClick} className="flex w-full items-center gap-4 px-4 py-3.5 text-left active:bg-white/5">
       {icon}
-      <span className="flex-1 text-[15px]">{label}</span>
+      <span className="min-w-0 flex-1 truncate text-[15px]">{label}</span>
       <span className="text-sm text-white/45">{count}</span>
     </button>
   );
@@ -406,7 +437,7 @@ function LibraryTab({ h, onList, onCats }: { h: Handlers; onList: (title: string
             <History className="h-5 w-5" /> 最近观看
           </div>
           {p.ytHistory.length > 0 && (
-            <button onClick={() => onList("观看记录", p.ytHistory.map(fromMini))} className="text-xs text-sky-400">
+            <button onClick={() => onList("history")} className="text-xs text-sky-400">
               查看全部
             </button>
           )}
@@ -429,9 +460,20 @@ function LibraryTab({ h, onList, onCats }: { h: Handlers; onList: (title: string
         )}
       </div>
       <div className="my-1 border-t border-white/10" />
-      <Row icon={<History className="h-5 w-5" />} label="观看记录" count={p.ytHistory.length} onClick={() => onList("观看记录", p.ytHistory.map(fromMini))} />
-      <Row icon={<Clock className="h-5 w-5" />} label="稍后观看" count={p.ytSaved.length} onClick={() => onList("稍后观看", p.ytSaved.map(fromMini))} />
-      <Row icon={<ThumbsUp className="h-5 w-5" />} label="赞过的视频" count={p.ytLikes.length} onClick={() => onList("赞过的视频", p.ytLikes.map(fromMini))} />
+      <Row icon={<History className="h-5 w-5" />} label="观看记录" count={p.ytHistory.length} onClick={() => onList("history")} />
+      <div className="flex items-center justify-between px-4 py-2">
+        <h2 className="font-semibold">播放列表</h2>
+        <button onClick={() => setCreating(true)} className="flex items-center gap-1 rounded-full bg-white/10 px-3 py-2 text-sm">
+          <Plus className="h-4 w-4" /> 新建列表
+        </button>
+      </div>
+      <EditListSheet open={creating} onClose={() => setCreating(false)} />
+      {p.ytLists.map((l) => (
+        <Row key={l.id} icon={l.id === "favorites" ? <Bookmark className="h-5 w-5" /> : <ListVideo className="h-5 w-5" />}
+          label={l.name} count={l.ids.length} onClick={() => onList(l.id)} />
+      ))}
+      <Row icon={<Clock className="h-5 w-5" />} label="稍后观看" count={p.ytSaved.length} onClick={() => onList("later")} />
+      <Row icon={<ThumbsUp className="h-5 w-5" />} label="赞过的视频" count={p.ytLikes.length} onClick={() => onList("likes")} />
       <div className="my-1 border-t border-white/10" />
       <div className="flex items-center justify-between px-4 pb-1 pt-3">
         <div className="flex items-center gap-2 text-[15px] font-semibold">

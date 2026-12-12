@@ -84,3 +84,15 @@ body,
   background: #272727;
   animation: shimmer 1.4s ease-in-out infinite;
 }
+
+/* Leave a tappable centre even on a short landscape display. */
+@media (max-height: 650px) {
+  .tt-actions {
+    max-height: calc(100% - 130px);
+    gap: 0.85rem;
+    padding: 0.25rem;
+    overflow-y: auto;
+  }
+  .tt-actions > * { flex-shrink: 0; }
+  .tt-actions > :last-child { display: none; }
+}

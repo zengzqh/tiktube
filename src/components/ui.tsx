@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { X, Loader2 } from "lucide-react";
 import { useLayer, goBack } from "../lib/nav";
 import { CATS } from "../lib/cats";
@@ -16,19 +17,20 @@ export function Spinner({ className = "" }: { className?: string }) {
 export function Sheet({ open, onClose, title, children, height = "70%", z = 60 }: { open: boolean; onClose: () => void; title: string; children: ReactNode; height?: string; z?: number }) {
   useLayer(open, onClose);
   if (!open) return null;
-  return (
-    <div className="absolute inset-0 flex flex-col justify-end" style={{ zIndex: z }}>
+  // Card menus may live inside a clipped, scrolling or transformed feed.
+  return createPortal(
+    <div className="fixed inset-0 mx-auto flex max-w-[1100px] flex-col justify-end" style={{ zIndex: z }} role="dialog" aria-modal="true" aria-label={title}>
       <div className="absolute inset-0 bg-black/60" onClick={goBack} />
       <div className="animate-sheet-up relative flex flex-col rounded-t-2xl bg-[#212121] text-white" style={{ height }}>
         <div className="flex items-center justify-between px-4 py-3">
           <div className="text-[15px] font-semibold">{title}</div>
-          <button onClick={goBack} className="rounded-full p-1 active:bg-white/10">
+          <button onClick={goBack} aria-label="关闭" className="rounded-full p-1 active:bg-white/10">
             <X className="h-5 w-5" />
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
       </div>
-    </div>
+    </div>, document.body
   );
 }
 

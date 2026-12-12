@@ -63,7 +63,7 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
         <section className="rounded-2xl bg-white/5 p-4">
           <div className="mb-1 font-medium">🪶 存储占用</div>
           <div className="text-white/70">
-            本应用数据：<b className="text-white">{kb} KB</b>（仅保存你的喜欢类型、点赞/收藏/关注的简短记录）
+            本应用数据：<b className="text-white">{kb} KB</b>（仅保存有上限的精简列表、偏好与续播秒数）
           </div>
           <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-white/50">
             <li>不下载、不保存任何视频和图片，全部在线流式播放</li>
@@ -89,7 +89,7 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
         </section>
 
         <section className="text-xs leading-relaxed text-white/40">
-          LiteView 不需要登录。内容来自 YouTube / TikTok 电脑网页版公开页面，仅在设备上实时解析并播放；所有版权归原平台及创作者所有。点赞 / 关注 / 订阅 / 收藏均为本机记录，不会同步到官方账号。
+          LiteView 不需要登录。内容来自 YouTube / TikTok / 抖音 / bilibili / 快手电脑网页版公开页面，仅在设备上实时解析并播放；所有版权归原平台及创作者所有。点赞 / 关注 / 订阅 / 收藏均为本机记录，不会同步到官方账号。
         </section>
       </div>
     </Sheet>

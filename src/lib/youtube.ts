@@ -175,8 +175,49 @@ export async function ytSearch(q: string): Promise<YTPage> {
   return parseItems(initialData(html));
 }
 
-export async function ytMore(token: string): Promise<YTPage> {
-  const d = await postJson("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", { context: ctx(), continuation: token });
+export interface YTTopic {
+  name: string;
+  continuation?: string;
+  browseId?: string;
+  params?: string;
+}
+
+/** The web home page supplies regional chips and their browse commands. */
+export function parseYTTopics(data: unknown): YTTopic[] {
+  const topics = new Map<string, YTTopic>();
+  walk(data, (key, value) => {
+    if (!value || (key !== "chipCloudChipRenderer" && key !== "chipViewModel")) return;
+    const name = txt(value.text || value.displayText || value.title).trim();
+    if (!name || name.length > 24 || /^(全部|所有|all)$/i.test(name) || topics.size >= 40) return;
+    const ep = value.navigationEndpoint || value.onTap?.innertubeCommand || value.serviceEndpoint;
+    const browse = ep?.browseEndpoint;
+    topics.set(name, { name, continuation: ep?.continuationCommand?.token, browseId: browse?.browseId, params: browse?.params });
+  });
+  return [...topics.values()];
+}
+
+export async function ytTopics(): Promise<YTTopic[]> {
+  const html = await getText(`https://www.youtube.com/?hl=${lang.hl}&gl=${lang.gl}`);
+  return parseYTTopics(initialData(html));
+}
+
+export async function ytTopic(topic: YTTopic): Promise<YTPage> {
+  if (topic.continuation) return ytMore(topic.continuation, true);
+  if (topic.browseId) {
+    const d = await postJson("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false", {
+      context: ctx(), browseId: topic.browseId, params: topic.params,
+    });
+    return parseItems(d);
+  }
+  const paths: Record<string, string> = { 音乐: "music", 游戏: "gaming", 体育: "sports", 资讯: "news" };
+  const path = paths[topic.name];
+  if (!path) throw new Error("no public browse endpoint");
+  return parseItems(initialData(await getText(`https://www.youtube.com/${path}?hl=${lang.hl}&gl=${lang.gl}`)));
+}
+
+export async function ytMore(token: string, browse = false): Promise<YTPage> {
+  const endpoint = browse ? "browse" : "search";
+  const d = await postJson(`https://www.youtube.com/youtubei/v1/${endpoint}?prettyPrint=false`, { context: ctx(), continuation: token });
   return parseItems(d);
 }
 
@@ -287,7 +328,8 @@ export async function ytChannel(ref: string): Promise<YTChannel> {
   };
 }
 
-export const ytEmbedUrl = (id: string, opts: { autoplay?: boolean; muted?: boolean; short?: boolean } = {}) => {
+export const YT_PLAYER_ORIGIN = "https://www.youtube-nocookie.com";
+export const ytEmbedUrl = (id: string, opts: { autoplay?: boolean; muted?: boolean; short?: boolean; start?: number } = {}) => {
   const p = new URLSearchParams({
     autoplay: opts.autoplay === false ? "0" : "1",
     playsinline: "1",
@@ -296,12 +338,13 @@ export const ytEmbedUrl = (id: string, opts: { autoplay?: boolean; muted?: boole
     hl: lang.hl,
     mute: opts.muted ? "1" : "0",
   });
+  p.set("enablejsapi", "1");
+  if (typeof location !== "undefined" && location.origin.startsWith("http")) p.set("origin", location.origin);
+  if (opts.start && opts.start > 0) p.set("start", String(Math.floor(opts.start)));
   if (opts.short) {
     p.set("controls", "0");
     p.set("loop", "1");
     p.set("playlist", id);
-    p.set("enablejsapi", "1");
-    if (typeof location !== "undefined" && location.origin.startsWith("http")) p.set("origin", location.origin);
   }
-  return `https://www.youtube-nocookie.com/embed/${id}?${p.toString()}`;
+  return `${YT_PLAYER_ORIGIN}/embed/${enc(id)}?${p.toString()}`;
 };
