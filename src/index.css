@@ -126,3 +126,18 @@ body,
   .launch-splash, .launch-mark { animation: none; }
   .glass-panel { backdrop-filter: none; -webkit-backdrop-filter: none; }
 }
+
+/* TV 10-foot high-contrast remote focus indicator */
+.tv-mode button:focus,
+.tv-mode input:focus,
+.tv-mode [data-tv-focus]:focus {
+  outline: 3px solid #ffffff;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px rgba(254, 44, 85, 0.55), 0 12px 28px rgba(0, 0, 0, 0.65);
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+  z-index: 5;
+}
+.tv-mode button[data-tv-card]:focus,
+.tv-mode [data-tv-card]:focus {
+  transform: scale(1.035);
+}

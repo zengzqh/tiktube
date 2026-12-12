@@ -22,20 +22,20 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Install & build web app
+      - name: Install & build mobile web app
         run: |
           npm ci
           npx tsc --noEmit
           npm test
           npm run build
 
-      - name: Generate Android project (Capacitor)
+      - name: Generate mobile Android project (Capacitor)
         run: |
           npx cap add android
           bash scripts/patch-android.sh
           npx cap sync android
 
-      - name: Build debug APK (最稳妥，可直接安装)
+      - name: Build mobile debug APK (最稳妥，可直接安装)
         working-directory: android
         run: |
           chmod +x gradlew
@@ -45,7 +45,7 @@ jobs:
             exit 1
           }
 
-      - name: Build lite release APK (压缩版，体积更小)
+      - name: Build mobile lite release APK (压缩版，体积更小)
         working-directory: android
         continue-on-error: true
         run: |
@@ -55,22 +55,7 @@ jobs:
             exit 1
           }
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LiteView-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: LiteView-release-lite-apk
-          path: android/app/build/outputs/apk/release/*.apk
-          if-no-files-found: ignore
-
-      - name: Publish direct APK download release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
+      - name: Stage mobile APKs
         run: |
           mkdir -p apk-release
           cp android/app/build/outputs/apk/debug/*.apk apk-release/LiteView-debug.apk
@@ -78,6 +63,73 @@ jobs:
           if [ -n "$REL_APK" ]; then
             cp "$REL_APK" apk-release/LiteView-release-lite.apk
           fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiteView-debug-apk
+          path: apk-release/LiteView-debug.apk
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: LiteView-release-lite-apk
+          path: apk-release/LiteView-release-lite.apk
+          if-no-files-found: ignore
+
+      - name: Build TV web bundle & Android project (轻看 TV)
+        run: |
+          npm run build:tv
+          rm -rf android
+          npx cap add android
+          TV_MODE=1 bash scripts/patch-android.sh
+          npx cap sync android
+
+      - name: Build TV debug APK (遥控器大屏版)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon 2>&1 | tee /tmp/android-tv-debug.log || {
+            python3 -c 'import pathlib; text=pathlib.Path("/tmp/android-tv-debug.log").read_text()[-3500:]; print("::error::" + text.replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D"))'
+            exit 1
+          }
+
+      - name: Build TV lite release APK (遥控器大屏精简版)
+        working-directory: android
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          ./gradlew assembleRelease --no-daemon 2>&1 | tee /tmp/android-tv-release.log || {
+            python3 -c 'import pathlib; text=pathlib.Path("/tmp/android-tv-release.log").read_text()[-3500:]; print("::warning::" + text.replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D"))'
+            exit 1
+          }
+
+      - name: Stage TV APKs
+        run: |
+          mkdir -p apk-release
+          cp android/app/build/outputs/apk/debug/*.apk apk-release/LiteView-TV-debug.apk
+          TV_REL_APK=$(ls android/app/build/outputs/apk/release/*.apk 2>/dev/null | head -n 1 || true)
+          if [ -n "$TV_REL_APK" ]; then
+            cp "$TV_REL_APK" apk-release/LiteView-TV-release-lite.apk
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiteView-TV-debug-apk
+          path: apk-release/LiteView-TV-debug.apk
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: LiteView-TV-release-lite-apk
+          path: apk-release/LiteView-TV-release-lite.apk
+          if-no-files-found: ignore
+
+      - name: Publish direct APK download release (Mobile + TV)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
           cd apk-release
           sha256sum *.apk > SHA256SUMS.txt
           LITE_BLOB=""
@@ -85,15 +137,22 @@ jobs:
             LITE_BLOB=$(python3 -c 'import base64,json,pathlib; print(json.dumps({"encoding":"base64","content":base64.b64encode(pathlib.Path("LiteView-release-lite.apk").read_bytes()).decode()}))' | gh api "repos/${GITHUB_REPOSITORY}/git/blobs" -X POST --input - --jq '.sha')
           fi
           DBG_BLOB=$(python3 -c 'import base64,json,pathlib; print(json.dumps({"encoding":"base64","content":base64.b64encode(pathlib.Path("LiteView-debug.apk").read_bytes()).decode()}))' | gh api "repos/${GITHUB_REPOSITORY}/git/blobs" -X POST --input - --jq '.sha')
+          TV_LITE_BLOB=""
+          if [ -f LiteView-TV-release-lite.apk ]; then
+            TV_LITE_BLOB=$(python3 -c 'import base64,json,pathlib; print(json.dumps({"encoding":"base64","content":base64.b64encode(pathlib.Path("LiteView-TV-release-lite.apk").read_bytes()).decode()}))' | gh api "repos/${GITHUB_REPOSITORY}/git/blobs" -X POST --input - --jq '.sha')
+          fi
+          TV_DBG_BLOB=$(python3 -c 'import base64,json,pathlib; print(json.dumps({"encoding":"base64","content":base64.b64encode(pathlib.Path("LiteView-TV-debug.apk").read_bytes()).decode()}))' | gh api "repos/${GITHUB_REPOSITORY}/git/blobs" -X POST --input - --jq '.sha')
           {
-            echo "分支: \`${GITHUB_REF_NAME}\` | 提交: \`${GITHUB_SHA}\` | 包名: \`com.liteview.app\`（Debug 签名不变，可直接覆盖安装）"
-            echo "lite_blob: \`${LITE_BLOB}\`"
-            echo "debug_blob: \`${DBG_BLOB}\`"
+            echo "分支: \`${GITHUB_REF_NAME}\` | 提交: \`${GITHUB_SHA}\`"
+            echo "- 手机版包名: \`com.liteview.app\`（\`LiteView-debug.apk\` / \`LiteView-release-lite.apk\`）"
+            echo "- TV 遥控版包名: \`com.liteview.tv\`（\`LiteView-TV-debug.apk\` / \`LiteView-TV-release-lite.apk\`，支持 Leanback 桌面与遥控器操作）"
+            echo "lite_blob: \`${LITE_BLOB}\` | debug_blob: \`${DBG_BLOB}\`"
+            echo "tv_lite_blob: \`${TV_LITE_BLOB}\` | tv_debug_blob: \`${TV_DBG_BLOB}\`"
             echo '```'
             cat SHA256SUMS.txt
             echo '```'
           } > NOTES.md
           gh release create "apk-${GITHUB_RUN_ID}" ./*.apk SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "轻看 LiteView APK (${GITHUB_RUN_NUMBER})" \
+            --title "轻看 LiteView + TV APK (${GITHUB_RUN_NUMBER})" \
             --notes-file NOTES.md

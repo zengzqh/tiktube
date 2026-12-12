@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Settings, Play, Feather } from "lucide-react";
+import { Settings, Play, Feather, Tv } from "lucide-react";
 import { usePrefs } from "./lib/store";
 import { SettingsSheet, applyRegion } from "./components/SettingsSheet";
 import { CatSheet } from "./components/ui";
@@ -10,8 +10,12 @@ import { catById } from "./lib/cats";
 import { DesktopApp } from "./web/DesktopApp";
 import { ShortApp } from "./web/ShortApp";
 import { SITE_NAME, type Site } from "./web/model";
+import { TvApp } from "./tv/TvApp";
 
-type Mode = "launcher" | "yt" | "tt" | Site;
+type Mode = "launcher" | "tv" | "yt" | "tt" | Site;
+
+const IS_TV_BUILD = import.meta.env.VITE_TV === "1";
+const HAS_TV_QUERY = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tv") === "1";
 
 function Launcher({ onOpen }: { onOpen: (m: Exclude<Mode, "launcher">) => void }) {
   const p = usePrefs();
@@ -30,9 +34,19 @@ function Launcher({ onOpen }: { onOpen: (m: Exclude<Mode, "launcher">) => void }
               <div className="text-[11px] text-white/40">免登录 · 不占空间 · 流式播放</div>
             </div>
           </div>
-          <button aria-label="设置" onClick={() => setSettings(true)} className="rounded-full bg-white/10 p-2.5 active:bg-white/20">
-            <Settings className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              aria-label="TV 遥控版"
+              onClick={() => onOpen("tv")}
+              className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-2 text-xs font-medium text-white/90 active:bg-white/20"
+            >
+              <Tv className="h-4 w-4 text-rose-400" />
+              TV 版
+            </button>
+            <button aria-label="设置" onClick={() => setSettings(true)} className="rounded-full bg-white/10 p-2.5 active:bg-white/20">
+              <Settings className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         <div className="mt-8 space-y-4">
@@ -140,15 +154,30 @@ export default function App() {
     const timer = window.setTimeout(() => setSplash(false), 850);
     return () => window.clearTimeout(timer);
   }, []);
-  const [mode, setMode] = useState<Mode>("launcher");
+  const [mode, setMode] = useState<Mode>(() => (IS_TV_BUILD || HAS_TV_QUERY ? "tv" : "launcher"));
 
   useEffect(() => {
     applyRegion(p.region);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.region]);
 
+  if (IS_TV_BUILD) {
+    return (
+      <div className="relative h-full w-full overflow-hidden bg-[#0a0b0e] text-white">
+        <TvApp showExit={false} />
+        {splash && (
+          <div className="launch-splash" role="status" aria-label="轻看 TV 启动中">
+            <div className="launch-mark"><Feather size={38} /></div>
+            <h1 className="mt-5 text-2xl font-bold tracking-widest">轻看 TV</h1>
+            <p className="mt-2 text-xs tracking-[0.3em] text-white/50">LITEVIEW TV</p>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div className="relative mx-auto h-full w-full max-w-[1100px] overflow-hidden bg-[#0f0f0f] text-white">
+    <div className={`relative mx-auto h-full w-full overflow-hidden bg-[#0f0f0f] text-white ${mode === "tv" ? "" : "max-w-[1100px]"}`}>
       <Launcher onOpen={setMode} />
       {splash && <div className="launch-splash" role="status" aria-label="轻看启动中">
         <div className="launch-mark"><Feather size={38} /></div>
@@ -156,6 +185,7 @@ export default function App() {
         <p className="mt-2 text-xs tracking-[0.3em] text-white/50">LITEVIEW</p>
       </div>}
       <Shell mode={mode} onExit={() => setMode("launcher")}>
+        {mode === "tv" && <TvApp onExitTv={() => setMode("launcher")} />}
         {mode === "tt" && <TikTokApp />}
         {mode === "yt" && <YouTubeApp />}
         {(mode === "douyin" || mode === "kuaishou") && <ShortApp key={mode} site={mode} />}

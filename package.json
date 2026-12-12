@@ -6,9 +6,11 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:tv": "VITE_TV=1 vite build",
     "preview": "vite preview",
     "selftest": "node scripts/run-selftest.mjs",
     "android:prepare": "npm run build && npx cap add android && bash scripts/patch-android.sh && npx cap sync android",
+    "android:prepare:tv": "npm run build:tv && rm -rf android && npx cap add android && TV_MODE=1 bash scripts/patch-android.sh && npx cap sync android",
     "test": "node scripts/run-feature-test.mjs"
   },
   "dependencies": {

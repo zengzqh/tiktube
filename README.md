@@ -11,9 +11,9 @@
 
 1. 在 GitHub 新建一个仓库，把本文件夹里 **所有文件**（包含隐藏的 `.github` 文件夹）上传 / push 到 `main` 分支。
 2. 打开仓库的 **Actions** 页面 → 选择 **Build Android APK** → 等待约 5~8 分钟（也可以手动点 *Run workflow*）。
-3. 在运行结果底部的 **Artifacts** 下载：
-   - `LiteView-debug-apk`：`app-debug.apk`，最稳妥，直接安装；
-   - `LiteView-release-lite-apk`：压缩精简版（体积更小，同样可直接安装）。
+3. 在运行结果底部的 **Artifacts** 或 **Releases** 资产列表下载：
+   - 手机版：`LiteView-debug.apk`（`com.liteview.app`，最稳妥，直接安装） / `LiteView-release-lite.apk`（压缩精简版）；
+   - TV 遥控版：`LiteView-TV-debug.apk`（`com.liteview.tv`，支持 Android TV / 电视盒子桌面 Leanback 与遥控器操作） / `LiteView-TV-release-lite.apk`（TV 精简版）。
 
 > 手机安装时需要允许"安装未知来源应用"。
 
@@ -78,6 +78,13 @@ npm run android:prepare   # 生成 android 工程，再用 Android Studio 打开
 - 抖音与快手采用与 TikTok 一致的格式与界面结构：底部 5 栏导航（首页 / 发现 / + / 收藏 / 我）、顶部「关注 / 推荐 / 频道▾」+ 搜索按钮。
 - 竖屏沉浸播放支持双击点赞、长按临时倍速、0.25x–4.0x 自定义倍速、底部可拖拽进度条、清屏模式（横屏自动清屏）、右侧互动栏、点击 `@作者` 进入创作者主页、点击 `#话题` 进入话题连刷页。
 - 完整搜索体验：搜索历史、猜你想搜、热搜趋势、实时联想补全（支持 `@用户`、`#话题`、完整视频链接直达）、结果页四栏（综合 / 视频 / 用户 / 话题）、双列卡片关键词高亮、排序与发布时间筛选。
+
+## 轻看 TV（遥控器适配大屏版）
+
+- 原生 TV 适配（`TV_MODE=1` / `npm run build:tv`）：独立包名 `com.liteview.tv`、横屏锁定、`LEANBACK_LAUNCHER` 桌面图标与 `tv_banner.xml`，原生转发遥控器菜单键与媒体键（播放/暂停/快进/快退/频道上下键）。
+- 全方向键空间焦点导航（`src/tv/focus.ts`）：D-pad 上下左右、OK 确认、返回键层栈退出，高亮焦点框适配 3 米大屏观看。
+- TV 全平台覆盖：左侧栏一键切换 YouTube、TikTok、抖音、快手、bilibili、全网搜索（内置遥控小键盘 + 热搜一键直达）与我的片库；短视频采用 16:9 氛围背景大屏播放，长视频支持遥控 OSD 进度/倍速/相关推荐切集。
+- 手机版首页右上角提供「TV 版」切换入口（或访问 `?tv=1`），可在大屏设备或电脑端直接体验遥控器模式。
 - 去除 `DesktopApp.tsx` 中陈旧的抖音/快手分支逻辑，`DesktopApp.tsx` 专注处理 bilibili 横屏桌面入口。
 
 ## 全入口连接等待优化（第二轮）

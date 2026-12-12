@@ -5,6 +5,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -182,12 +183,63 @@ public class MainActivity extends BridgeActivity {
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             s.setDomStorageEnabled(true);
             s.setAllowFileAccess(false);
+            w.setFocusable(true);
+            w.setFocusableInTouchMode(true);
+            w.requestFocus();
             if (!bridgeRegistered) {
                 w.addJavascriptInterface(new LiteTTBridge(), "LiteTTBridge");
                 bridgeRegistered = true;
             }
         } catch (Exception ignored) {
         }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+            String tvAction = null;
+            switch (event.getKeyCode()) {
+                case KeyEvent.KEYCODE_MENU:
+                    tvAction = "menu";
+                    break;
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                    tvAction = "playPause";
+                    break;
+                case KeyEvent.KEYCODE_MEDIA_PLAY:
+                    tvAction = "play";
+                    break;
+                case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                    tvAction = "pause";
+                    break;
+                case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                    tvAction = "ff";
+                    break;
+                case KeyEvent.KEYCODE_MEDIA_REWIND:
+                    tvAction = "rw";
+                    break;
+                case KeyEvent.KEYCODE_MEDIA_NEXT:
+                case KeyEvent.KEYCODE_CHANNEL_UP:
+                    tvAction = "next";
+                    break;
+                case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                case KeyEvent.KEYCODE_CHANNEL_DOWN:
+                    tvAction = "prev";
+                    break;
+                default:
+                    break;
+            }
+            if (tvAction != null) {
+                try {
+                    WebView w = getBridge().getWebView();
+                    if (w != null) {
+                        w.evaluateJavascript("window.__onLiteTVKey && window.__onLiteTVKey(" + JSONObject.quote(tvAction) + ");", null);
+                        return true;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     // ── Cookie 同步与管理 ────────────────────────────────────────────────────────

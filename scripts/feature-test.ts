@@ -117,6 +117,20 @@ assert.equal(parsePayload("kuaishou", { feeds: [{ author: { id: "ks1", name: "a"
 assert.equal(biliSources({ data: { format: "flv", durl: [{ url: "https://v.bilivideo.com/a.flv" }, { url: "https://v.bilivideo.com/b.flv" }] } }).length, 0);
 assert.equal(biliSources({ data: { dash: { video: [{ codecs: "avc1", height: 720, baseUrl: "https://v.bilivideo.com/v.m4s" }], audio: [{ codecs: "mp4a", baseUrl: "https://v.bilivideo.com/a.m4s" }] } } })[0].audio, "https://v.bilivideo.com/a.m4s");
 assert.equal(cleanSnapshot("bili", { videos: [{ id: "BV1234567890", sources: [{ src: "https://evil.test/v.mp4" }] }] }).videos[0].sources?.length, 0);
+
+// TV spatial focus navigation tests
+const { pickSpatialNext } = await import("../src/tv/focus");
+const cards = [
+  { item: "top-left", rect: { left: 100, top: 100, right: 300, bottom: 220 } },
+  { item: "top-right", rect: { left: 340, top: 100, right: 540, bottom: 220 } },
+  { item: "bottom-left", rect: { left: 100, top: 260, right: 300, bottom: 380 } },
+  { item: "bottom-right", rect: { left: 340, top: 260, right: 540, bottom: 380 } },
+];
+assert.equal(pickSpatialNext(cards[0].rect, cards.slice(1), "right"), "top-right");
+assert.equal(pickSpatialNext(cards[0].rect, cards.slice(1), "down"), "bottom-left");
+assert.equal(pickSpatialNext(cards[3].rect, cards.slice(0, 3), "left"), "bottom-left");
+assert.equal(pickSpatialNext(cards[3].rect, cards.slice(0, 3), "up"), "top-right");
+
 store.resetAll();
 assert.equal(memory.has(progress.PROGRESS_KEY), false);
-console.log("Feature fixtures passed: saved progress, bounds, lists, speeds, TikTok-style Douyin/Kuaishou search & parsing, and URL safety.");
+console.log("Feature fixtures passed: saved progress, bounds, lists, speeds, TikTok-style Douyin/Kuaishou search & parsing, TV spatial nav, and URL safety.");
