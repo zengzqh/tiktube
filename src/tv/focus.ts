@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { goBack } from "../lib/nav";
+import { handleBackPress } from "../lib/nav";
 
 export type TvDirection = "up" | "down" | "left" | "right";
 export type TvAction = "menu" | "playPause" | "play" | "pause" | "ff" | "rw" | "next" | "prev";
@@ -157,7 +157,13 @@ export function useTvNavigation(enabled: boolean) {
       // Back button on remote
       if (e.key === "Escape" || e.key === "GoBack" || e.key === "BrowserBack" || (e.key === "Backspace" && !isTextInput)) {
         e.preventDefault();
-        goBack();
+        if (handleBackPress() === "exit") {
+          try {
+            (window as any).LiteTTBridge?.exitApp?.();
+          } catch {
+            /* ignore */
+          }
+        }
         return;
       }
 

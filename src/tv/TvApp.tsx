@@ -17,9 +17,10 @@ import { CatSheet, Img, Spinner } from "../components/ui";
 import { SettingsSheet } from "../components/SettingsSheet";
 import { catById } from "../lib/cats";
 import { compact, formatClock } from "../lib/format";
+import { setRootBackHandler } from "../lib/nav";
 import { positionOf } from "../lib/progress";
 import { usePrefs, type TTMini, type WebMini, type YTMini } from "../lib/store";
-import { TTFeed, warmTikTok, type TTVideo } from "../lib/tiktok";
+import { prefetchVideoStreams, TTFeed, warmTikTok, type TTVideo } from "../lib/tiktok";
 import { applyVlessToNative } from "../lib/vless";
 import {
   ytMore,
@@ -31,7 +32,7 @@ import {
   type YTVideo,
 } from "../lib/youtube";
 import { mergeVideos, SITE_NAME, type Channel, type Site, type Video } from "../web/model";
-import { browse, channelsFor, formatWebDuration } from "../web/source";
+import { browse, channelsFor, formatWebDuration, prefetchWebStreams } from "../web/source";
 import { focusElement, focusFirstInScope, useTvKeys, useTvNavigation } from "./focus";
 import { TvBiliPlayer, TvShortPlayer, TvYtPlayer, type TvShortEntry } from "./TvPlayers";
 import { TvProxyModal } from "./TvProxyModal";
@@ -93,6 +94,49 @@ export function TvApp({
   const [playingShort, setPlayingShort] = useState<{ entries: TvShortEntry[]; index: number } | null>(null);
 
   const hasOverlayOpen = Boolean(playingYt || playingBili || playingShort || settingsOpen || catsOpen || proxyOpen);
+  const [exitHint, setExitHint] = useState(false);
+  const lastBackAt = useRef(0);
+  const cardPrefetchTimer = useRef<number | undefined>(undefined);
+
+  const scheduleCardPrefetch = useCallback((task: () => void) => {
+    if (cardPrefetchTimer.current) window.clearTimeout(cardPrefetchTimer.current);
+    cardPrefetchTimer.current = window.setTimeout(task, 140);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (cardPrefetchTimer.current) window.clearTimeout(cardPrefetchTimer.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!exitHint) return;
+    const t = window.setTimeout(() => setExitHint(false), 2200);
+    return () => window.clearTimeout(t);
+  }, [exitHint]);
+
+  useEffect(() => {
+    setRootBackHandler(() => {
+      if (hasOverlayOpen) return false;
+      if (nav === "search" || nav === "library") {
+        setNav(lastPlatform);
+        revealNav();
+        return true;
+      }
+      if (navCollapsed) {
+        revealNav();
+        return true;
+      }
+      const now = Date.now();
+      if (now - lastBackAt.current < 2200) {
+        return false;
+      }
+      lastBackAt.current = now;
+      setExitHint(true);
+      return true;
+    });
+    return () => setRootBackHandler(null);
+  }, [hasOverlayOpen, nav, lastPlatform, navCollapsed, revealNav]);
 
   useEffect(() => {
     const onLeftEdge = () => {
@@ -215,11 +259,13 @@ export function TvApp({
     setTtLoading(true);
     try {
       const more = await ttFeedRef.current.more(4, (fast) => {
+        prefetchVideoStreams(fast, 3);
         setTtVideos((old) => {
           const seen = new Set(old.map((v) => v.id));
           return [...old, ...fast.filter((v) => !seen.has(v.id))];
         });
       });
+      prefetchVideoStreams(more, 3);
       setTtVideos((old) => {
         const seen = new Set(old.map((v) => v.id));
         return [...old, ...more.filter((v) => !seen.has(v.id))];
@@ -252,6 +298,7 @@ export function TvApp({
         ...prev,
         [site]: mergeVideos(prev[site], page.videos).slice(0, 120),
       }));
+      prefetchWebStreams(site, page.videos, 2);
       state.page += 1;
       state.cursor = page.cursor;
       if (page.cursor === "no_more" || !page.videos.length) state.end = true;
@@ -560,6 +607,7 @@ export function TvApp({
                     <button
                       key={v.id}
                       data-tv-card=""
+                      onFocus={() => scheduleCardPrefetch(() => prefetchVideoStreams([v], 1))}
                       onClick={() =>
                         setPlayingShort({
                           entries: ttVideos.map((item) => ({ site: "tt" as const, video: item })),
@@ -642,6 +690,7 @@ export function TvApp({
                       <button
                         key={v.id}
                         data-tv-card=""
+                        onFocus={() => scheduleCardPrefetch(() => prefetchWebStreams(currentWebSite, [v], 1))}
                         onClick={() => {
                           if (currentWebSite === "bili") setPlayingBili(v);
                           else {
@@ -712,7 +761,7 @@ export function TvApp({
                     libTab === t ? "bg-white text-black" : "bg-white/10 text-white/75"
                   }`}
                 >
-                  {t === "yt" ? "YouTube 收藏/历史" : t === "tt" ? "TikTok 点赞" : `${SITE_NAME[t]} 收藏/稍后`}
+                  {t === "yt" ? "YouTube 收藏/历史" : t === "tt" ? "TikTok 收藏/点赞" : `${SITE_NAME[t]} 收藏/稍后`}
                 </button>
               ))}
             </div>
@@ -727,7 +776,8 @@ export function TvApp({
             )}
             {libTab === "tt" && (
               <TvTtLibrary
-                items={p.ttLikes}
+                favs={p.ttFavs}
+                likes={p.ttLikes}
                 onPlay={(entries, index) => setPlayingShort({ entries, index })}
               />
             )}
@@ -759,6 +809,11 @@ export function TvApp({
       {proxyOpen && <TvProxyModal onClose={() => setProxyOpen(false)} />}
       <SettingsSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <CatSheet open={catsOpen} onClose={() => setCatsOpen(false)} />
+      {exitHint && (
+        <div className="pointer-events-none fixed bottom-8 left-1/2 z-[120] -translate-x-1/2 rounded-full bg-black/85 px-6 py-3 text-base font-medium text-white shadow-xl ring-1 ring-white/20">
+          再按一次返回键退出轻看 TV
+        </div>
+      )}
     </div>
   );
 }
@@ -809,14 +864,24 @@ function TvYtLibrary({
 }
 
 function TvTtLibrary({
-  items,
+  favs,
+  likes,
   onPlay,
 }: {
-  items: TTMini[];
+  favs: TTMini[];
+  likes: TTMini[];
   onPlay: (entries: TvShortEntry[], index: number) => void;
 }) {
+  const items = useMemo(() => {
+    const map = new Map<string, TTMini>();
+    for (const v of [...favs, ...likes]) {
+      if (!map.has(v.id)) map.set(v.id, v);
+    }
+    return [...map.values()];
+  }, [favs, likes]);
+
   if (!items.length) {
-    return <div className="rounded-3xl bg-white/5 p-10 text-center text-white/50">暂无 TikTok 点赞视频</div>;
+    return <div className="rounded-3xl bg-white/5 p-10 text-center text-white/50">暂无 TikTok 收藏或点赞视频</div>;
   }
   const entries: TvShortEntry[] = items.map((m) => ({
     site: "tt",

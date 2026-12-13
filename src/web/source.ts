@@ -295,6 +295,35 @@ export async function resolveVideo(site: Site, video: Video, signal: AbortSignal
   return result;
 }
 
+const prefetchInflight = new Set<string>();
+
+export function getCachedWebVideo(site: Site, id: string): Video | undefined {
+  const cached = streamCache.get(`${site}:${id}`);
+  return cached && Date.now() - cached.time < 90_000 ? cached.video : undefined;
+}
+
+/** 后台静默预解析前 N 条国内平台视频流（点开即秒播，不触发多余错误） */
+export function prefetchWebStreams(site: Site, videos: Video[], count = 2): void {
+  let n = 0;
+  for (const v of videos) {
+    if (n >= count) break;
+    if (!v || !validId(site, v.id)) continue;
+    if (v.sources?.some((s) => mediaUrl(site, s.src))) continue;
+    const key = `${site}:${v.id}`;
+    if (streamCache.has(key) || prefetchInflight.has(key)) continue;
+    n++;
+    prefetchInflight.add(key);
+    const ctl = new AbortController();
+    const timer = typeof window !== "undefined" ? window.setTimeout(() => ctl.abort(), 7000) : 0;
+    void resolveVideo(site, v, ctl.signal)
+      .catch(() => {})
+      .finally(() => {
+        if (timer) window.clearTimeout(timer);
+        prefetchInflight.delete(key);
+      });
+  }
+}
+
 async function resolveFreshVideo(site: Site, video: Video, signal: AbortSignal): Promise<Video> {
   const { id } = video;
   if (!validId(site, id)) throw new Error("Invalid video ID");

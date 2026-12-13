@@ -10,12 +10,16 @@ interface Props {
   short?: boolean;
   paused?: boolean;
   onLoad?: () => void;
+  onProgress?: (cur: number, dur: number) => void;
+  seekRequest?: { time: number; seq: number };
 }
 
 /** Shared IFrame API session for watch pages and Shorts. Mount only for the topmost video. */
-export function Player({ video, muted, short, paused, onLoad }: Props) {
+export function Player({ video, muted, short, paused, onLoad, onProgress, seekRequest }: Props) {
   const { ytSpeed } = usePrefs();
   const frame = useRef<HTMLIFrameElement>(null);
+  const progressCb = useRef(onProgress);
+  progressCb.current = onProgress;
   const key = `yt:${video.id}` as const;
   // Never change src to apply speed, mute, or a new checkpoint: that reloads the player.
   const [start] = useState(() => positionOf(key));
@@ -82,7 +86,12 @@ export function Player({ video, muted, short, paused, onLoad }: Props) {
         // Ignore initial zeroes from an unloaded iframe; they must not erase a bookmark.
         if (current !== undefined || !start || info.currentTime >= Math.min(start, 1)) current = info.currentTime;
       }
-      if (current !== undefined) recordPosition(key, current, duration);
+      if (current !== undefined) {
+        recordPosition(key, current, duration);
+        progressCb.current?.(current, duration);
+      } else if (duration > 0) {
+        progressCb.current?.(start || 0, duration);
+      }
       if (state === 2 || state === 0) flush();
     };
     window.addEventListener("message", receive);
@@ -112,6 +121,11 @@ export function Player({ video, muted, short, paused, onLoad }: Props) {
   useEffect(() => {
     if (paused !== undefined) command(paused ? "pauseVideo" : "playVideo");
   }, [paused, command]);
+  useEffect(() => {
+    if (seekRequest && seekRequest.seq > 0 && Number.isFinite(seekRequest.time)) {
+      command("seekTo", Math.max(0, seekRequest.time), true);
+    }
+  }, [seekRequest, command]);
 
   return (
     <>

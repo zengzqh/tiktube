@@ -8,6 +8,13 @@ type Layer = { id: number; fn: () => void };
 const layers: Layer[] = [];
 let ignore = 0;
 let nid = 1;
+let rootBackHandler: (() => boolean) | null = null;
+
+declare global {
+  interface Window {
+    __onLiteBack?: () => "handled" | "exit";
+  }
+}
 
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
@@ -16,7 +23,11 @@ if (typeof window !== "undefined") {
       return;
     }
     const l = layers.pop();
-    l?.fn();
+    if (l) {
+      l.fn();
+      return;
+    }
+    rootBackHandler?.();
   });
 }
 
@@ -35,6 +46,35 @@ function dropLayer(id: number) {
   history.back();
 }
 
+export function setRootBackHandler(fn: (() => boolean) | null) {
+  rootBackHandler = fn;
+}
+
+export function layerDepth(): number {
+  return layers.length;
+}
+
+export function popTopLayer(): boolean {
+  const l = layers.pop();
+  if (!l) return false;
+  if (typeof history !== "undefined" && history.state && history.state.l) {
+    ignore++;
+    history.back();
+  }
+  l.fn();
+  return true;
+}
+
+export function handleBackPress(): "handled" | "exit" {
+  if (popTopLayer()) return "handled";
+  if (rootBackHandler?.()) return "handled";
+  return "exit";
+}
+
+if (typeof window !== "undefined") {
+  window.__onLiteBack = handleBackPress;
+}
+
 export function useLayer(active: boolean, onPop: () => void) {
   const ref = useRef(onPop);
   ref.current = onPop;
@@ -45,4 +85,8 @@ export function useLayer(active: boolean, onPop: () => void) {
   }, [active]);
 }
 
-export const goBack = () => history.back();
+export const goBack = () => {
+  if (popTopLayer()) return;
+  if (rootBackHandler?.()) return;
+  history.back();
+};

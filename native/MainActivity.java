@@ -260,9 +260,30 @@ public class MainActivity extends BridgeActivity {
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         try {
-            WebView w = getBridge() != null ? getBridge().getWebView() : null;
-            if (w != null && w.canGoBack()) {
-                w.goBack();
+            final WebView w = getBridge() != null ? getBridge().getWebView() : null;
+            if (w != null) {
+                w.evaluateJavascript(
+                        "(function(){try{return window.__onLiteBack?window.__onLiteBack():'fallback';}catch(e){return 'fallback';}})()",
+                        result -> {
+                            if ("\"handled\"".equals(result)) {
+                                return;
+                            }
+                            if ("\"exit\"".equals(result)) {
+                                runOnUiThread(() -> finish());
+                                return;
+                            }
+                            runOnUiThread(() -> {
+                                try {
+                                    if (w.canGoBack()) {
+                                        w.goBack();
+                                        return;
+                                    }
+                                } catch (Exception ignored) {
+                                }
+                                MainActivity.super.onBackPressed();
+                            });
+                        }
+                );
                 return;
             }
         } catch (Exception ignored) {
@@ -514,8 +535,8 @@ public class MainActivity extends BridgeActivity {
                 String url = uri.getQueryParameter("u");
                 for (MediaSite site : MediaSite.values()) {
                     if (!site.name().equalsIgnoreCase(siteName) || !site.allows(url)) continue;
-                    upstream = openMediaStream(url, clientRange, true, site);
-                    if (upstream == null) upstream = openMediaStream(url, clientRange, false, site);
+                    upstream = openMediaStream(url, clientRange, false, site);
+                    if (upstream == null) upstream = openMediaStream(url, clientRange, true, site);
                     break;
                 }
             } else {
@@ -558,10 +579,15 @@ public class MainActivity extends BridgeActivity {
                 return;
             }
 
-            byte[] buffer = new byte[32768];
+            byte[] buffer = new byte[65536];
+            boolean flushedFirst = false;
             int n;
             while ((n = upstream.stream.read(buffer)) != -1) {
                 clientOut.write(buffer, 0, n);
+                if (!flushedFirst) {
+                    clientOut.flush();
+                    flushedFirst = true;
+                }
             }
             clientOut.flush();
         } catch (Exception ignored) {
@@ -1490,6 +1516,11 @@ public class MainActivity extends BridgeActivity {
                 String res = vlessProxy.fetchHttpJson(url, method, headersJson, body, timeoutMs, useProxy);
                 mainHandler.post(() -> deliverToMain(reqId, res));
             });
+        }
+
+        @JavascriptInterface
+        public void exitApp() {
+            mainHandler.post(() -> finish());
         }
     }
 

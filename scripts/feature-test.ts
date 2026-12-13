@@ -222,6 +222,16 @@ assert.equal(
   undefined
 );
 
+const { handleBackPress, setRootBackHandler } = await import("../src/lib/nav");
+let backIntercepted = 0;
+setRootBackHandler(() => {
+  backIntercepted++;
+  return backIntercepted === 1;
+});
+assert.equal(handleBackPress(), "handled");
+assert.equal(handleBackPress(), "exit");
+setRootBackHandler(null);
+
 store.resetAll();
 assert.equal(memory.has(progress.PROGRESS_KEY), false);
 console.log("Feature fixtures passed: saved progress, bounds, lists, speeds, TikTok-style Douyin/Kuaishou search & parsing, TV spatial nav, VLESS & QR, Android 6 compat, and URL safety.");

@@ -2,16 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Bookmark,
+  Check,
   ChevronDown,
   ChevronUp,
   Clock,
   ExternalLink,
+  EyeOff,
   Gauge,
   Heart,
   Pause,
   Play,
   Plus,
-  Check,
   RefreshCw,
   RotateCcw,
   RotateCw,
@@ -20,30 +21,35 @@ import {
 } from "lucide-react";
 import { Img, Spinner } from "../components/ui";
 import { SpeedSheet, formatSpeed } from "../components/SpeedSheet";
-import { formatClock, compact, openExternal } from "../lib/format";
+import { compact, formatClock, openExternal } from "../lib/format";
 import { goBack, useLayer } from "../lib/nav";
 import {
+  addToSet,
+  addWebHidden,
+  pushHistory,
   setPrefs,
   toggleItem,
-  toggleWebLike,
   toggleWebFollow,
+  toggleWebLike,
   toggleWebMark,
   usePrefs,
   type TTMini,
+  type WebMini,
   type YTMini,
 } from "../lib/store";
 import {
   getCachedDirectVideo,
+  prefetchVideoStreams,
   ttBuildStreamUrl,
   ttDesktopVideo,
   ttEmbedPlayer,
   type TTVideo,
 } from "../lib/tiktok";
 import { useResume } from "../lib/useResume";
-import { ytWatch, ytThumb, type YTVideo, type YTWatch } from "../lib/youtube";
+import { ytThumb, ytWatch, type YTVideo, type YTWatch } from "../lib/youtube";
 import { Player as YtIframePlayer } from "../yt/Player";
 import { SITE_NAME, videoUrl, type ShortSite, type Video } from "../web/model";
-import { playerUrl, resolveVideo } from "../web/source";
+import { getCachedWebVideo, playerUrl, prefetchWebStreams, resolveVideo } from "../web/source";
 import { focusFirstInScope, useTvKeys } from "./focus";
 
 export type TvShortEntry =
@@ -60,6 +66,18 @@ function isTTMini(v: TTVideo): TTMini {
   };
 }
 
+function toWebMini(v: Video): WebMini {
+  return {
+    id: v.id,
+    author: v.author,
+    authorId: v.authorId,
+    title: v.title.slice(0, 100),
+    cover: v.cover && v.cover.length <= 384 && v.cover.startsWith("https://") ? v.cover : undefined,
+    duration: v.duration,
+    cat: v.cat,
+  };
+}
+
 function toYTMini(v: YTVideo): YTMini {
   return {
     id: v.id,
@@ -72,7 +90,57 @@ function toYTMini(v: YTVideo): YTMini {
   };
 }
 
-/** TV 10-foot YouTube Player with remote OSD + related rail */
+function TvSeekBar({
+  cur,
+  dur,
+  buf = 0,
+  color = "bg-rose-500",
+  onSeek,
+  onInteract,
+}: {
+  cur: number;
+  dur: number;
+  buf?: number;
+  color?: string;
+  onSeek: (sec: number) => void;
+  onInteract?: () => void;
+}) {
+  const safeDur = dur > 0 && Number.isFinite(dur) ? dur : 0;
+  const pct = safeDur > 0 ? Math.min(100, Math.max(0, (cur / safeDur) * 100)) : 0;
+  const bufPct = safeDur > 0 ? Math.min(100, Math.max(pct, (buf / safeDur) * 100)) : 0;
+  return (
+    <div className="flex items-center gap-4 text-sm text-white/85">
+      <span className="w-16 font-mono tabular-nums">{formatClock(cur)}</span>
+      <div className="relative flex h-7 flex-1 items-center">
+        <div className="h-2 w-full overflow-hidden rounded-full bg-white/20">
+          {bufPct > 0 && <div className="h-full bg-white/30" style={{ width: `${bufPct}%` }} />}
+          <div className={`-mt-2 h-full ${color}`} style={{ width: `${pct}%` }} />
+        </div>
+        <input
+          type="range"
+          aria-label="播放进度条"
+          min={0}
+          max={Math.max(1, Math.round(safeDur))}
+          step={1}
+          disabled={safeDur <= 0}
+          value={Math.min(Math.round(cur), Math.max(1, Math.round(safeDur)))}
+          onChange={(e) => {
+            onInteract?.();
+            onSeek(Number(e.currentTarget.value));
+          }}
+          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+        />
+        <div
+          className="pointer-events-none absolute top-1/2 h-4 w-4 -translate-y-1/2 rounded-full bg-white shadow"
+          style={{ left: `calc(${pct}% - 8px)` }}
+        />
+      </div>
+      <span className="w-16 text-right font-mono tabular-nums">{safeDur > 0 ? formatClock(safeDur) : "--:--"}</span>
+    </div>
+  );
+}
+
+/** TV 10-foot YouTube Player with seekbar, remote OSD & related rail */
 export function TvYtPlayer({
   initialVideo,
   onClose,
@@ -88,9 +156,16 @@ export function TvYtPlayer({
   const [muted, setMuted] = useState(!p.sound);
   const [osd, setOsd] = useState(true);
   const [speedOpen, setSpeedOpen] = useState(false);
+  const [timeState, setTimeState] = useState({ cur: 0, dur: 0 });
+  const [seekRequest, setSeekRequest] = useState<{ time: number; seq: number }>({ time: 0, seq: 0 });
+  const [seekHint, setSeekHint] = useState("");
+  const timeRef = useRef({ cur: 0, dur: 0 });
 
   useEffect(() => {
     setWatch(undefined);
+    setTimeState({ cur: 0, dur: 0 });
+    timeRef.current = { cur: 0, dur: 0 };
+    pushHistory(toYTMini(video));
     let alive = true;
     ytWatch(video.id)
       .then((d) => {
@@ -100,9 +175,29 @@ export function TvYtPlayer({
     return () => {
       alive = false;
     };
-  }, [video.id]);
+  }, [video]);
 
   const reveal = useCallback(() => setOsd(true), []);
+
+  const seekTo = useCallback((sec: number) => {
+    const dur = timeRef.current.dur;
+    const clamped = dur > 0 ? Math.max(0, Math.min(dur, sec)) : Math.max(0, sec);
+    timeRef.current.cur = clamped;
+    setTimeState((s) => ({ ...s, cur: clamped }));
+    setSeekRequest((prev) => ({ time: clamped, seq: prev.seq + 1 }));
+    setSeekHint(formatClock(clamped));
+  }, []);
+
+  const seekBy = useCallback((delta: number) => {
+    seekTo(timeRef.current.cur + delta);
+    setOsd(true);
+  }, [seekTo]);
+
+  useEffect(() => {
+    if (!seekHint) return;
+    const t = window.setTimeout(() => setSeekHint(""), 1200);
+    return () => window.clearTimeout(t);
+  }, [seekHint]);
 
   useEffect(() => {
     if (!osd || speedOpen) return;
@@ -123,20 +218,21 @@ export function TvYtPlayer({
     else if (act === "playPause") { setPaused((v) => !v); reveal(); }
     else if (act === "play") { setPaused(false); reveal(); }
     else if (act === "pause") { setPaused(true); reveal(); }
+    else if (act === "ff") seekBy(15);
+    else if (act === "rw") seekBy(-15);
   });
 
   useEffect(() => {
+    if (osd || speedOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (speedOpen) return;
-      if (!osd && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter"].includes(e.key)) {
-        e.preventDefault();
-        e.stopPropagation();
-        setOsd(true);
-      }
+      if (e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); seekBy(-10); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); seekBy(10); }
+      else if (e.key === "Enter" || e.keyCode === 23) { e.preventDefault(); e.stopPropagation(); setPaused((v) => !v); setOsd(true); }
+      else if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); setOsd(true); }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [osd, speedOpen]);
+  }, [osd, speedOpen, seekBy]);
 
   const liked = p.ytLikes.some((x) => x.id === video.id);
   const later = p.ytSaved.some((x) => x.id === video.id);
@@ -151,7 +247,32 @@ export function TvYtPlayer({
       onMouseMove={reveal}
       onClick={reveal}
     >
-      <YtIframePlayer key={video.id} video={video} muted={muted} paused={paused} />
+      <YtIframePlayer
+        key={video.id}
+        video={video}
+        muted={muted}
+        paused={paused}
+        seekRequest={seekRequest}
+        onProgress={(cur, dur) => {
+          timeRef.current = { cur, dur };
+          setTimeState({ cur, dur });
+        }}
+      />
+
+      {!osd && timeState.dur > 0 && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-white/15">
+          <div
+            className="h-full bg-red-500"
+            style={{ width: `${Math.min(100, (timeState.cur / timeState.dur) * 100)}%` }}
+          />
+        </div>
+      )}
+
+      {seekHint && (
+        <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-black/80 px-6 py-3 text-xl font-bold">
+          跳转至 {seekHint}
+        </div>
+      )}
 
       {osd && (
         <div className="pointer-events-auto absolute inset-0 flex flex-col justify-between bg-gradient-to-b from-black/80 via-transparent to-black/95 p-8">
@@ -173,11 +294,19 @@ export function TvYtPlayer({
               </div>
             </div>
             <div className="shrink-0 rounded-full bg-red-600/90 px-4 py-1.5 text-sm font-semibold">
-              YouTube TV · 遥控器【菜单/方向键】呼出控制
+              YouTube TV · 左右键快进快退 · 菜单键显隐
             </div>
           </div>
 
-          <div className="space-y-5">
+          <div className="space-y-4">
+            <TvSeekBar
+              cur={timeState.cur}
+              dur={timeState.dur}
+              color="bg-red-500"
+              onSeek={seekTo}
+              onInteract={reveal}
+            />
+
             <div className="flex flex-wrap items-center gap-3">
               <button
                 data-tv-osd-primary=""
@@ -187,6 +316,12 @@ export function TvYtPlayer({
               >
                 {paused ? <Play className="h-5 w-5 fill-black" /> : <Pause className="h-5 w-5" />}
                 {paused ? "继续播放" : "暂停"}
+              </button>
+              <button onClick={() => seekBy(-15)} className="flex items-center gap-2 rounded-2xl bg-white/15 px-4 py-3 text-base">
+                <RotateCcw className="h-5 w-5" /> -15s
+              </button>
+              <button onClick={() => seekBy(15)} className="flex items-center gap-2 rounded-2xl bg-white/15 px-4 py-3 text-base">
+                <RotateCw className="h-5 w-5" /> +15s
               </button>
               <button
                 onClick={() => {
@@ -275,7 +410,9 @@ export function TvYtPlayer({
   );
 }
 
-/** TV 10-foot Bilibili HTML5/DASH Player */
+const BILI_RATES = [0.75, 1, 1.25, 1.5, 2];
+
+/** TV 10-foot Bilibili HTML5/MP4 Player */
 export function TvBiliPlayer({
   video,
   onClose,
@@ -287,16 +424,24 @@ export function TvBiliPlayer({
   const p = usePrefs();
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
-  const [detail, setDetail] = useState<Video>();
+  const [detail, setDetail] = useState<Video | undefined>(() => getCachedWebVideo("bili", video.id));
   const [attempt, setAttempt] = useState(0);
   const [candidate, setCandidate] = useState(0);
   const [error, setError] = useState(false);
   const [paused, setPaused] = useState(false);
   const [muted, setMuted] = useState(!p.sound);
+  const [rate, setRate] = useState(1);
   const [osd, setOsd] = useState(true);
-  const [timeState, setTimeState] = useState({ cur: 0, dur: 0 });
+  const [timeState, setTimeState] = useState({ cur: 0, dur: video.duration || 0, buf: 0 });
 
   useEffect(() => {
+    const cached = attempt === 0 ? getCachedWebVideo("bili", video.id) : undefined;
+    if (cached?.sources?.length) {
+      setDetail(cached);
+      setError(false);
+      setCandidate(0);
+      return;
+    }
     const ctl = new AbortController();
     setDetail(undefined);
     setError(false);
@@ -313,6 +458,11 @@ export function TvBiliPlayer({
   const src = playerUrl("bili", source?.src) || "";
   const audioSrc = playerUrl("bili", source?.audio, true);
   useResume(videoRef, `bili:${video.id}`, src);
+
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.playbackRate = rate;
+    if (audioRef.current) audioRef.current.playbackRate = rate;
+  }, [rate, src]);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -345,12 +495,19 @@ export function TvBiliPlayer({
     else { v.pause(); setPaused(true); }
   }, []);
 
+  const seekTo = useCallback((sec: number) => {
+    const v = videoRef.current;
+    if (!v || !Number.isFinite(v.duration)) return;
+    v.currentTime = Math.max(0, Math.min(v.duration, sec));
+    setTimeState((s) => ({ ...s, cur: v.currentTime }));
+  }, []);
+
   const seekBy = useCallback((delta: number) => {
     const v = videoRef.current;
     if (!v || !Number.isFinite(v.duration)) return;
-    v.currentTime = Math.max(0, Math.min(v.duration, v.currentTime + delta));
+    seekTo(v.currentTime + delta);
     setOsd(true);
-  }, []);
+  }, [seekTo]);
 
   useEffect(() => {
     if (!osd) return;
@@ -410,12 +567,25 @@ export function TvBiliPlayer({
           onError={fail}
           onPlay={() => setPaused(false)}
           onPause={() => setPaused(true)}
-          onTimeUpdate={(e) => setTimeState({ cur: e.currentTarget.currentTime, dur: e.currentTarget.duration || 0 })}
+          onTimeUpdate={(e) => {
+            const v = e.currentTarget;
+            const buf = v.buffered.length > 0 ? v.buffered.end(v.buffered.length - 1) : 0;
+            setTimeState({ cur: v.currentTime, dur: v.duration || item.duration || 0, buf });
+          }}
           className="h-full w-full object-contain"
         />
       )}
       {audioSrc && <audio ref={audioRef} src={audioSrc} preload="auto" onError={fail} />}
       {!detail && !error && <Spinner />}
+
+      {!osd && !error && timeState.dur > 0 && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-white/15">
+          <div
+            className="h-full bg-pink-400"
+            style={{ width: `${Math.min(100, (timeState.cur / timeState.dur) * 100)}%` }}
+          />
+        </div>
+      )}
 
       {error && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-black/90 text-center">
@@ -453,18 +623,14 @@ export function TvBiliPlayer({
           </div>
 
           <div className="space-y-4">
-            {timeState.dur > 0 && (
-              <div className="flex items-center gap-4 text-sm text-white/80">
-                <span className="w-16 font-mono">{formatClock(timeState.cur)}</span>
-                <div className="h-2 flex-1 overflow-hidden rounded-full bg-white/20">
-                  <div
-                    className="h-full bg-pink-400 transition-all"
-                    style={{ width: `${Math.min(100, (timeState.cur / timeState.dur) * 100)}%` }}
-                  />
-                </div>
-                <span className="w-16 text-right font-mono">{formatClock(timeState.dur)}</span>
-              </div>
-            )}
+            <TvSeekBar
+              cur={timeState.cur}
+              dur={timeState.dur}
+              buf={timeState.buf}
+              color="bg-pink-400"
+              onSeek={seekTo}
+              onInteract={() => setOsd(true)}
+            />
             <div className="flex flex-wrap items-center gap-3">
               <button data-tv-osd-primary="" data-tv-autofocus="" onClick={togglePlay} className="flex items-center gap-2 rounded-2xl bg-white px-5 py-3 text-base font-bold text-black">
                 {paused ? <Play className="h-5 w-5 fill-black" /> : <Pause className="h-5 w-5" />}
@@ -475,6 +641,15 @@ export function TvBiliPlayer({
               </button>
               <button onClick={() => seekBy(15)} className="flex items-center gap-2 rounded-2xl bg-white/15 px-4 py-3 text-base">
                 <RotateCw className="h-5 w-5" /> +15s
+              </button>
+              <button
+                onClick={() => {
+                  const next = BILI_RATES[(BILI_RATES.indexOf(rate) + 1) % BILI_RATES.length];
+                  setRate(next);
+                }}
+                className="flex items-center gap-2 rounded-2xl bg-white/15 px-4 py-3 text-base"
+              >
+                <Gauge className="h-5 w-5" /> {rate.toFixed(rate % 1 === 0 ? 1 : 2)}x
               </button>
               <button
                 onClick={() => { const next = !muted; setMuted(next); setPrefs({ sound: !next }); }}
@@ -497,6 +672,9 @@ export function TvBiliPlayer({
               </button>
               <button onClick={() => setAttempt((n) => n + 1)} className="flex items-center gap-2 rounded-2xl bg-white/15 px-4 py-3 text-base">
                 <RefreshCw className="h-5 w-5" /> 换源重载
+              </button>
+              <button onClick={() => openExternal(videoUrl("bili", video.id))} className="flex items-center gap-2 rounded-2xl bg-white/10 px-4 py-3 text-base text-white/80">
+                <ExternalLink className="h-5 w-5" /> 原网页
               </button>
             </div>
           </div>
@@ -533,7 +711,7 @@ export function TvShortPlayer({
   const [embedFallback, setEmbedFallback] = useState(false);
   const [streamError, setStreamError] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [timeState, setTimeState] = useState({ cur: 0, dur: 0 });
+  const [timeState, setTimeState] = useState({ cur: 0, dur: 0, buf: 0 });
 
   const speed = useMemo(() => {
     if (!current) return 1;
@@ -546,6 +724,17 @@ export function TvShortPlayer({
     setReloadNonce(0);
   }, [idx]);
 
+  // 预解析接下来 2 条短视频，切集零等待
+  useEffect(() => {
+    const upcoming = entries.slice(idx + 1, idx + 3);
+    const ttNext = upcoming.filter((e): e is { site: "tt"; video: TTVideo } => e.site === "tt").map((e) => e.video);
+    if (ttNext.length) prefetchVideoStreams(ttNext, 2);
+    for (const site of ["douyin", "kuaishou"] as const) {
+      const next = upcoming.filter((e): e is { site: ShortSite; video: Video } => e.site === site).map((e) => e.video);
+      if (next.length) prefetchWebStreams(site, next, 2);
+    }
+  }, [entries, idx]);
+
   useEffect(() => {
     if (!current) return;
     setPaused(false);
@@ -554,7 +743,7 @@ export function TvShortPlayer({
     setStreamError(false);
     setTtResolved(null);
     setWebResolved(null);
-    setTimeState({ cur: 0, dur: 0 });
+    setTimeState({ cur: 0, dur: 0, buf: 0 });
     const ctl = new AbortController();
 
     if (current.site === "tt") {
@@ -580,6 +769,11 @@ export function TvShortPlayer({
       }
     } else {
       const v = current.video;
+      const cached = reloadNonce === 0 ? getCachedWebVideo(current.site, v.id) : undefined;
+      if (cached?.sources?.length) {
+        setWebResolved(cached);
+        return () => ctl.abort();
+      }
       if (!v.sources?.length || reloadNonce > 0) {
         setLoading(true);
         resolveVideo(current.site, v, ctl.signal, reloadNonce > 0)
@@ -613,6 +807,8 @@ export function TvShortPlayer({
     return "";
   }, [current, ttItem, webItem, srcIdx, reloadNonce]);
 
+  useResume(videoRef, current ? `${current.site}:${current.video.id}` : "tt:none", streamUrl);
+
   useEffect(() => {
     const v = videoRef.current;
     if (v) v.playbackRate = speed;
@@ -643,12 +839,19 @@ export function TvShortPlayer({
     else { v.pause(); setPaused(true); }
   }, []);
 
+  const seekTo = useCallback((sec: number) => {
+    const v = videoRef.current;
+    if (!v || !Number.isFinite(v.duration)) return;
+    v.currentTime = Math.max(0, Math.min(v.duration, sec));
+    setTimeState((s) => ({ ...s, cur: v.currentTime }));
+  }, []);
+
   const seekBy = useCallback((delta: number) => {
     const v = videoRef.current;
     if (!v || !Number.isFinite(v.duration)) return;
-    v.currentTime = Math.max(0, Math.min(v.duration, v.currentTime + delta));
+    seekTo(v.currentTime + delta);
     setOsd(true);
-  }, []);
+  }, [seekTo]);
 
   useTvKeys((act) => {
     if (speedOpen) return;
@@ -685,7 +888,12 @@ export function TvShortPlayer({
       ? p.ttLikes.some((x) => x.id === current.video.id)
       : p.webLikes[current.site].some((x) => x.id === current.video.id);
 
-  const followId = current.site === "tt" ? ttItem?.author : webItem?.authorId;
+  const isFav =
+    current.site === "tt"
+      ? p.ttFavs.some((x) => x.id === current.video.id)
+      : Boolean(p.webSaved[current.site].find((x) => x.id === current.video.id)?.favorite);
+
+  const followId = current.site === "tt" ? ttItem?.author : (webItem?.authorId || webItem?.author);
   const isFollowed =
     current.site === "tt"
       ? Boolean(followId && p.ttFollows.some((f) => f.id === followId))
@@ -694,6 +902,11 @@ export function TvShortPlayer({
   const onLike = () => {
     if (current.site === "tt" && ttItem) toggleItem("ttLikes", isTTMini(ttItem));
     else if (current.site !== "tt" && webItem) toggleWebLike(current.site, webItem);
+  };
+
+  const onFav = () => {
+    if (current.site === "tt" && ttItem) toggleItem("ttFavs", isTTMini(ttItem));
+    else if (current.site !== "tt" && webItem) toggleWebMark(current.site, toWebMini(webItem), "favorite");
   };
 
   const onFollow = () => {
@@ -705,6 +918,18 @@ export function TvShortPlayer({
     }
   };
 
+  const onNotInterested = () => {
+    if (current.site === "tt") addToSet("ttHidden", current.video.id);
+    else addWebHidden(current.site, current.video.id);
+    if (idx < entries.length - 1) stepVideo(1);
+    else goBack();
+  };
+
+  const pageLink =
+    current.site === "tt"
+      ? `https://www.tiktok.com/@${ttItem?.author && ttItem.author !== "tiktok" ? ttItem.author : "i"}/video/${current.video.id}`
+      : videoUrl(current.site, current.video.id);
+
   return (
     <div
       className="fixed inset-0 z-50 overflow-hidden bg-black text-white"
@@ -712,7 +937,6 @@ export function TvShortPlayer({
       {...(!osd ? { "data-tv-player-keys": "1" } : {})}
       onClick={() => setOsd(true)}
     >
-      {/* 16:9 Ambient backdrop optimized for Android 6 TV GPUs */}
       {cover && (
         <img
           src={cover}
@@ -743,7 +967,11 @@ export function TvShortPlayer({
             muted={muted}
             onPlay={() => setPaused(false)}
             onPause={() => setPaused(true)}
-            onTimeUpdate={(e) => setTimeState({ cur: e.currentTarget.currentTime, dur: e.currentTarget.duration || 0 })}
+            onTimeUpdate={(e) => {
+              const v = e.currentTarget;
+              const buf = v.buffered.length > 0 ? v.buffered.end(v.buffered.length - 1) : 0;
+              setTimeState({ cur: v.currentTime, dur: v.duration || (current.site === "tt" ? ttItem?.duration : webItem?.duration) || 0, buf });
+            }}
             onError={() => {
               if (current.site !== "tt") {
                 if (webItem?.sources && srcIdx + 1 < webItem.sources.length) {
@@ -797,6 +1025,15 @@ export function TvShortPlayer({
         )}
       </div>
 
+      {!osd && !streamError && timeState.dur > 0 && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-1 bg-white/15">
+          <div
+            className="h-full bg-rose-500"
+            style={{ width: `${Math.min(100, (timeState.cur / timeState.dur) * 100)}%` }}
+          />
+        </div>
+      )}
+
       {osd && (
         <div className="absolute inset-0 z-20 flex flex-col justify-between bg-gradient-to-b from-black/75 via-transparent to-black/90 p-8">
           <div className="flex items-center justify-between gap-4">
@@ -809,86 +1046,109 @@ export function TvShortPlayer({
               </span>
             </div>
             <div className="rounded-full bg-black/60 px-4 py-1.5 text-sm text-white/80">
-              上/下键切视频 · OK 暂停/操作 · 菜单键显隐控制栏
+              上/下键切视频 · 左/右键快进快退 · 菜单键显隐控制栏
             </div>
           </div>
 
-          <div className="flex items-end justify-between gap-8">
-            <div className="min-w-0 max-w-3xl space-y-3">
+          <div className="space-y-4">
+            <div className="min-w-0 max-w-4xl space-y-1.5">
               <div className="text-xl font-bold text-cyan-300">{author}</div>
               <div className="line-clamp-2 text-lg leading-snug text-white/95">{title}</div>
-              {timeState.dur > 0 && (
-                <div className="flex items-center gap-3 pt-1 text-xs text-white/75">
-                  <span className="font-mono">{formatClock(timeState.cur)}</span>
-                  <div className="h-1.5 w-64 overflow-hidden rounded-full bg-white/25">
-                    <div
-                      className="h-full bg-rose-500"
-                      style={{ width: `${Math.min(100, (timeState.cur / timeState.dur) * 100)}%` }}
-                    />
-                  </div>
-                  <span className="font-mono">{formatClock(timeState.dur)}</span>
-                </div>
+            </div>
+
+            <TvSeekBar
+              cur={timeState.cur}
+              dur={timeState.dur}
+              buf={timeState.buf}
+              color="bg-rose-500"
+              onSeek={seekTo}
+              onInteract={() => setOsd(true)}
+            />
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                data-tv-osd-primary=""
+                data-tv-autofocus=""
+                onClick={togglePlay}
+                className="flex items-center gap-2 rounded-2xl bg-white px-5 py-3 text-base font-bold text-black"
+              >
+                {paused ? <Play className="h-5 w-5 fill-black" /> : <Pause className="h-5 w-5" />}
+                {paused ? "播放" : "暂停"}
+              </button>
+              <button
+                disabled={idx <= 0}
+                onClick={() => stepVideo(-1)}
+                className="flex items-center gap-1.5 rounded-2xl bg-white/15 px-4 py-3 text-base disabled:opacity-40"
+              >
+                <ChevronUp className="h-5 w-5" /> 上一条
+              </button>
+              <button
+                disabled={idx >= entries.length - 1}
+                onClick={() => stepVideo(1)}
+                className="flex items-center gap-1.5 rounded-2xl bg-white/15 px-4 py-3 text-base disabled:opacity-40"
+              >
+                <ChevronDown className="h-5 w-5" /> 下一条
+              </button>
+              <button onClick={() => seekBy(-8)} className="flex items-center gap-1.5 rounded-2xl bg-white/15 px-3.5 py-3 text-base">
+                <RotateCcw className="h-4 w-4" /> -8s
+              </button>
+              <button onClick={() => seekBy(8)} className="flex items-center gap-1.5 rounded-2xl bg-white/15 px-3.5 py-3 text-base">
+                <RotateCw className="h-4 w-4" /> +8s
+              </button>
+              <button
+                onClick={onLike}
+                className={`flex items-center gap-2 rounded-2xl px-4 py-3 text-base ${isLiked ? "bg-rose-500 text-white" : "bg-white/15"}`}
+              >
+                <Heart className={`h-5 w-5 ${isLiked ? "fill-white" : ""}`} />
+                {likes ? compact(likes) : isLiked ? "已赞" : "点赞"}
+              </button>
+              <button
+                onClick={onFav}
+                className={`flex items-center gap-2 rounded-2xl px-4 py-3 text-base ${isFav ? "bg-amber-500 text-white" : "bg-white/15"}`}
+              >
+                <Bookmark className={`h-5 w-5 ${isFav ? "fill-white" : ""}`} />
+                {isFav ? "已收藏" : "收藏"}
+              </button>
+              {followId && (
+                <button
+                  onClick={onFollow}
+                  className={`flex items-center gap-2 rounded-2xl px-4 py-3 text-base ${isFollowed ? "bg-emerald-500 text-white" : "bg-white/15"}`}
+                >
+                  {isFollowed ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
+                  {isFollowed ? "已关注" : "关注"}
+                </button>
               )}
-              <div className="flex flex-wrap items-center gap-3 pt-2">
-                <button
-                  data-tv-osd-primary=""
-                  data-tv-autofocus=""
-                  onClick={togglePlay}
-                  className="flex items-center gap-2 rounded-2xl bg-white px-5 py-3 text-base font-bold text-black"
-                >
-                  {paused ? <Play className="h-5 w-5 fill-black" /> : <Pause className="h-5 w-5" />}
-                  {paused ? "播放" : "暂停"}
-                </button>
-                <button
-                  disabled={idx <= 0}
-                  onClick={() => stepVideo(-1)}
-                  className="flex items-center gap-1.5 rounded-2xl bg-white/15 px-4 py-3 text-base disabled:opacity-40"
-                >
-                  <ChevronUp className="h-5 w-5" /> 上一条
-                </button>
-                <button
-                  disabled={idx >= entries.length - 1}
-                  onClick={() => stepVideo(1)}
-                  className="flex items-center gap-1.5 rounded-2xl bg-white/15 px-4 py-3 text-base disabled:opacity-40"
-                >
-                  <ChevronDown className="h-5 w-5" /> 下一条
-                </button>
-                <button
-                  onClick={onLike}
-                  className={`flex items-center gap-2 rounded-2xl px-4 py-3 text-base ${isLiked ? "bg-rose-500 text-white" : "bg-white/15"}`}
-                >
-                  <Heart className={`h-5 w-5 ${isLiked ? "fill-white" : ""}`} />
-                  {likes ? compact(likes) : isLiked ? "已赞" : "点赞"}
-                </button>
-                {followId && (
-                  <button
-                    onClick={onFollow}
-                    className={`flex items-center gap-2 rounded-2xl px-4 py-3 text-base ${isFollowed ? "bg-emerald-500 text-white" : "bg-white/15"}`}
-                  >
-                    {isFollowed ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
-                    {isFollowed ? "已关注" : "关注"}
-                  </button>
-                )}
-                <button
-                  onClick={() => { const next = !muted; setMuted(next); setPrefs({ sound: !next }); }}
-                  className="flex items-center gap-2 rounded-2xl bg-white/15 px-4 py-3 text-base"
-                >
-                  {muted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
-                  {muted ? "声音关" : "声音开"}
-                </button>
-                <button
-                  onClick={() => setSpeedOpen(true)}
-                  className="flex items-center gap-2 rounded-2xl bg-white/15 px-4 py-3 text-base"
-                >
-                  <Gauge className="h-5 w-5" /> {formatSpeed(speed)}
-                </button>
-                <button
-                  onClick={() => setReloadNonce((n) => n + 1)}
-                  className="flex items-center gap-2 rounded-2xl bg-white/15 px-4 py-3 text-base"
-                >
-                  <RefreshCw className="h-5 w-5" /> 重载流
-                </button>
-              </div>
+              <button
+                onClick={() => { const next = !muted; setMuted(next); setPrefs({ sound: !next }); }}
+                className="flex items-center gap-2 rounded-2xl bg-white/15 px-4 py-3 text-base"
+              >
+                {muted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
+                {muted ? "声音关" : "声音开"}
+              </button>
+              <button
+                onClick={() => setSpeedOpen(true)}
+                className="flex items-center gap-2 rounded-2xl bg-white/15 px-4 py-3 text-base"
+              >
+                <Gauge className="h-5 w-5" /> {formatSpeed(speed)}
+              </button>
+              <button
+                onClick={() => setReloadNonce((n) => n + 1)}
+                className="flex items-center gap-2 rounded-2xl bg-white/15 px-4 py-3 text-base"
+              >
+                <RefreshCw className="h-5 w-5" /> 重载流
+              </button>
+              <button
+                onClick={onNotInterested}
+                className="flex items-center gap-2 rounded-2xl bg-white/10 px-4 py-3 text-base text-white/80"
+              >
+                <EyeOff className="h-5 w-5" /> 不感兴趣
+              </button>
+              <button
+                onClick={() => openExternal(pageLink)}
+                className="flex items-center gap-2 rounded-2xl bg-white/10 px-4 py-3 text-base text-white/80"
+              >
+                <ExternalLink className="h-5 w-5" /> 原网页
+              </button>
             </div>
           </div>
         </div>
