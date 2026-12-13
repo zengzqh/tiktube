@@ -1,7 +1,9 @@
 package com.liteview.app;
 
 import android.content.Context;
+import android.content.Intent;
 import android.os.Build;
+import android.util.ArrayMap;
 import android.util.Base64;
 
 import androidx.webkit.ProxyConfig;
@@ -17,6 +19,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PushbackInputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -30,6 +34,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
@@ -100,29 +105,33 @@ public final class VlessProxy {
     private volatile NodeConfig activeNode = null;
     private volatile ServerSocket proxyServer = null;
     private volatile int proxyPort = 0;
+    private volatile Context appContext = null;
 
     private volatile ServerSocket pushServer = null;
     private volatile int pushPort = 0;
     private volatile String pushToken = "";
 
-    public synchronized void configure(boolean enable, String configJson) {
+    public synchronized void configure(Context ctx, boolean enable, String configJson) {
+        if (ctx != null) {
+            this.appContext = ctx.getApplicationContext();
+        }
         if (!enable || configJson == null || configJson.trim().isEmpty()) {
             this.enabled = false;
             this.activeNode = null;
-            applyWebViewProxy(0);
+            applyWebViewProxy(this.appContext, 0);
             return;
         }
         NodeConfig parsed = parseConfig(configJson);
         if (parsed == null) {
             this.enabled = false;
             this.activeNode = null;
-            applyWebViewProxy(0);
+            applyWebViewProxy(this.appContext, 0);
             return;
         }
         this.activeNode = parsed;
         this.enabled = true;
         startProxyServerIfNeeded();
-        applyWebViewProxy(this.proxyPort);
+        applyWebViewProxy(this.appContext, this.proxyPort);
     }
 
     public boolean isEnabled() {
@@ -179,20 +188,69 @@ public final class VlessProxy {
         }
     }
 
-    private static void applyWebViewProxy(int port) {
+    private static void applyWebViewProxy(Context ctx, int port) {
         try {
-            if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return;
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                if (port > 0) {
+                    ProxyConfig cfg = new ProxyConfig.Builder()
+                            .addProxyRule("127.0.0.1:" + port)
+                            .addBypassRule("127.0.0.1")
+                            .addBypassRule("localhost")
+                            .addBypassRule("192.168.*")
+                            .addBypassRule("10.*")
+                            .build();
+                    ProxyController.getInstance().setProxyOverride(cfg, Runnable::run, () -> {});
+                } else {
+                    ProxyController.getInstance().clearProxyOverride(Runnable::run, () -> {});
+                }
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+        applyLegacyAndroid6WebViewProxy(ctx, port);
+    }
+
+    /** Android 6.0 (API 23 / 旧版系统 WebView) 兼容代理设置：更新 JVM 代理属性并反射通知 WebView ProxyChangeListener */
+    @SuppressWarnings("unchecked")
+    private static void applyLegacyAndroid6WebViewProxy(Context ctx, int port) {
+        try {
             if (port > 0) {
-                ProxyConfig cfg = new ProxyConfig.Builder()
-                        .addProxyRule("127.0.0.1:" + port)
-                        .addBypassRule("127.0.0.1")
-                        .addBypassRule("localhost")
-                        .addBypassRule("192.168.*")
-                        .addBypassRule("10.*")
-                        .build();
-                ProxyController.getInstance().setProxyOverride(cfg, Runnable::run, () -> {});
+                String ps = String.valueOf(port);
+                System.setProperty("http.proxyHost", "127.0.0.1");
+                System.setProperty("http.proxyPort", ps);
+                System.setProperty("https.proxyHost", "127.0.0.1");
+                System.setProperty("https.proxyPort", ps);
+                System.setProperty("http.nonProxyHosts", "localhost|127.0.0.1|192.168.*|10.*");
             } else {
-                ProxyController.getInstance().clearProxyOverride(Runnable::run, () -> {});
+                System.clearProperty("http.proxyHost");
+                System.clearProperty("http.proxyPort");
+                System.clearProperty("https.proxyHost");
+                System.clearProperty("https.proxyPort");
+                System.clearProperty("http.nonProxyHosts");
+            }
+            if (ctx == null) return;
+            Context appCtx = ctx.getApplicationContext();
+            Class<?> appClass = Class.forName("android.app.Application");
+            Field loadedApkField = appClass.getDeclaredField("mLoadedApk");
+            loadedApkField.setAccessible(true);
+            Object loadedApk = loadedApkField.get(appCtx);
+            if (loadedApk == null) return;
+            Class<?> loadedApkClass = Class.forName("android.app.LoadedApk");
+            Field receiversField = loadedApkClass.getDeclaredField("mReceivers");
+            receiversField.setAccessible(true);
+            ArrayMap<?, ?> receivers = (ArrayMap<?, ?>) receiversField.get(loadedApk);
+            if (receivers == null) return;
+            for (Object receiverMapObj : receivers.values()) {
+                if (!(receiverMapObj instanceof ArrayMap)) continue;
+                ArrayMap<?, ?> receiverMap = (ArrayMap<?, ?>) receiverMapObj;
+                for (Object rec : receiverMap.keySet()) {
+                    if (rec == null) continue;
+                    String clsName = rec.getClass().getName();
+                    if (clsName.contains("ProxyChangeListener")) {
+                        Method onReceive = rec.getClass().getDeclaredMethod("onReceive", Context.class, Intent.class);
+                        onReceive.invoke(rec, appCtx, new Intent(android.net.Proxy.PROXY_CHANGE_ACTION));
+                    }
+                }
             }
         } catch (Exception ignored) {
         }
@@ -658,18 +716,68 @@ public final class VlessProxy {
                 SSLSocketFactory factory = createSslFactory(cfg.allowInsecure);
                 String sniHost = !cfg.sni.isEmpty() ? cfg.sni : cfg.host;
                 SSLSocket ssl = (SSLSocket) factory.createSocket(raw, sniHost, cfg.port, true);
-                SSLParameters params = ssl.getSSLParameters();
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !isIpAddress(sniHost)) {
-                    params.setServerNames(Collections.singletonList(new SNIHostName(sniHost)));
+
+                // Android 6.0 (API 23) 兼容：确保启用 TLSv1.2+
+                try {
+                    List<String> enabledProtos = new ArrayList<>();
+                    for (String sup : ssl.getSupportedProtocols()) {
+                        if ("TLSv1.2".equals(sup) || "TLSv1.3".equals(sup)) enabledProtos.add(sup);
+                    }
+                    if (!enabledProtos.isEmpty()) {
+                        ssl.setEnabledProtocols(enabledProtos.toArray(new String[0]));
+                    }
+                } catch (Exception ignored) {
                 }
+
+                String[] alpnList;
                 if (!cfg.alpn.isEmpty()) {
                     String[] protos = cfg.alpn.split(",");
                     for (int i = 0; i < protos.length; i++) protos[i] = protos[i].trim();
-                    params.setApplicationProtocols(protos);
+                    alpnList = protos;
                 } else if ("ws".equals(cfg.network)) {
-                    params.setApplicationProtocols(new String[]{"http/1.1"});
+                    alpnList = new String[]{"http/1.1"};
+                } else {
+                    alpnList = new String[0];
                 }
-                ssl.setSSLParameters(params);
+
+                if (Build.VERSION.SDK_INT >= 24) {
+                    SSLParameters params = ssl.getSSLParameters();
+                    if (!isIpAddress(sniHost)) {
+                        params.setServerNames(Collections.singletonList(new SNIHostName(sniHost)));
+                    }
+                    if (Build.VERSION.SDK_INT >= 29 && alpnList.length > 0) {
+                        params.setApplicationProtocols(alpnList);
+                    }
+                    ssl.setSSLParameters(params);
+                }
+
+                // Android 6.0 (API 23) 通过 Conscrypt 反射设置 SNI 与 ALPN（避免 API 29 setApplicationProtocols NoSuchMethodError）
+                if (Build.VERSION.SDK_INT < 29) {
+                    if (Build.VERSION.SDK_INT < 24 && !isIpAddress(sniHost)) {
+                        try {
+                            ssl.getClass().getMethod("setHostname", String.class).invoke(ssl, sniHost);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    try {
+                        ssl.getClass().getMethod("setUseSessionTickets", boolean.class).invoke(ssl, true);
+                    } catch (Exception ignored) {
+                    }
+                    if (alpnList.length > 0) {
+                        try {
+                            ByteArrayOutputStream alpnBytes = new ByteArrayOutputStream();
+                            for (String p : alpnList) {
+                                byte[] pb = p.getBytes(StandardCharsets.US_ASCII);
+                                if (pb.length > 0 && pb.length < 128) {
+                                    alpnBytes.write(pb.length);
+                                    alpnBytes.write(pb);
+                                }
+                            }
+                            ssl.getClass().getMethod("setAlpnProtocols", byte[].class).invoke(ssl, alpnBytes.toByteArray());
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
                 ssl.startHandshake();
                 activeSocket = ssl;
             }
@@ -1077,7 +1185,7 @@ public final class VlessProxy {
     public synchronized void shutdown() {
         enabled = false;
         activeNode = null;
-        applyWebViewProxy(0);
+        applyWebViewProxy(appContext, 0);
         stopPushServer();
         try {
             if (proxyServer != null) proxyServer.close();

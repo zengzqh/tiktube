@@ -79,9 +79,13 @@ npm run android:prepare   # 生成 android 工程，再用 Android Studio 打开
 - 竖屏沉浸播放支持双击点赞、长按临时倍速、0.25x–4.0x 自定义倍速、底部可拖拽进度条、清屏模式（横屏自动清屏）、右侧互动栏、点击 `@作者` 进入创作者主页、点击 `#话题` 进入话题连刷页。
 - 完整搜索体验：搜索历史、猜你想搜、热搜趋势、实时联想补全（支持 `@用户`、`#话题`、完整视频链接直达）、结果页四栏（综合 / 视频 / 用户 / 话题）、双列卡片关键词高亮、排序与发布时间筛选。
 
-## 轻看 TV（遥控器适配大屏版）
+## 轻看 TV（适配安卓 6.0 小米电视 · 遥控器大屏版）
 
-- 原生 TV 适配（`TV_MODE=1` / `npm run build:tv`）：独立包名 `com.liteview.tv`、横屏锁定、`LEANBACK_LAUNCHER` 桌面图标与 `tv_banner.xml`，原生转发遥控器菜单键与媒体键（播放/暂停/快进/快退/频道上下键）。
+- 原生 Android 6.0 (API 23) 与小米电视适配（`TV_MODE=1` / `npm run build:tv`）：
+  - `minSdkVersion=22`，独立包名 `com.liteview.tv`，横屏锁定、`LEANBACK_LAUNCHER`、`tv_banner.xml` 与硬件加速；
+  - `MainActivity.java` 将小米遥控器 `DPAD_CENTER` 同步映射为标准 `ENTER`，并转发菜单键与媒体键，同时覆写 `onBackPressed()` 优先返回前端层栈；
+  - `VlessProxy.java` 针对 Android 6 兼容 TLSv1.2、Conscrypt 反射 SNI/ALPN（避免 API 29 `setApplicationProtocols` 崩溃）及旧版 WebView 系统代理同步（支持 `ProxyController` 不可用时的 `ProxyChangeListener` 回退）；
+  - 构建链路（`vite.config.ts` + `scripts/android6-compat.ts` + `src/tv/android6-polyfills.ts`）自动将 TV 打包产物降级为标准 `<script>` IIFE (ES2015) 并展开 Tailwind v4 `@layer` / `oklch` / `color-mix` / 逻辑属性，确保旧版系统 WebView（Chromium 44+）正常渲染与运行。
 - 全方向键空间焦点导航（`src/tv/focus.ts`）：D-pad 上下左右、OK 确认、返回键层栈退出，高亮焦点框适配 3 米大屏观看。
 - TV 全平台覆盖：左侧栏一键切换 YouTube、TikTok、抖音、快手、bilibili、全网搜索（内置遥控小键盘 + 热搜一键直达）与我的片库；短视频采用 16:9 氛围背景大屏播放，长视频支持遥控 OSD 进度/倍速/相关推荐切集。
 - **应用内轻量 VLESS 代理与扫码推送订阅**：

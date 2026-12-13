@@ -183,7 +183,9 @@ public class MainActivity extends BridgeActivity {
             s.setMediaPlaybackRequiresUserGesture(false);
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             s.setDomStorageEnabled(true);
+            s.setDatabaseEnabled(true);
             s.setAllowFileAccess(false);
+            w.setLayerType(View.LAYER_TYPE_HARDWARE, null);
             w.setFocusable(true);
             w.setFocusableInTouchMode(true);
             w.requestFocus();
@@ -197,7 +199,16 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+        if (event != null) {
+            if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER) {
+                KeyEvent enter = new KeyEvent(
+                        event.getDownTime(), event.getEventTime(), event.getAction(),
+                        KeyEvent.KEYCODE_ENTER, event.getRepeatCount(), event.getMetaState(),
+                        event.getDeviceId(), event.getScanCode(), event.getFlags(), event.getSource()
+                );
+                return super.dispatchKeyEvent(enter);
+            }
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
             String tvAction = null;
             switch (event.getKeyCode()) {
                 case KeyEvent.KEYCODE_MENU:
@@ -239,8 +250,23 @@ public class MainActivity extends BridgeActivity {
                 } catch (Exception ignored) {
                 }
             }
+            }
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        try {
+            WebView w = getBridge() != null ? getBridge().getWebView() : null;
+            if (w != null && w.canGoBack()) {
+                w.goBack();
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+        super.onBackPressed();
     }
 
     // ── Cookie 同步与管理 ────────────────────────────────────────────────────────
@@ -1417,7 +1443,7 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public String setVlessProxy(final boolean enable, final String configJson) {
-            vlessProxy.configure(enable, configJson);
+            vlessProxy.configure(MainActivity.this, enable, configJson);
             return vlessProxy.getStatusJson();
         }
 

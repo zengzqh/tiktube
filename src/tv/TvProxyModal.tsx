@@ -182,7 +182,7 @@ export function TvProxyModal({ onClose }: { onClose: () => void }) {
     <div
       role="dialog"
       aria-label="VLESS 轻量代理"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-6 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-6"
     >
       <div className="flex h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl bg-[#12141c] ring-1 ring-white/15">
         {/* Header */}

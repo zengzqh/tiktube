@@ -33,8 +33,14 @@ if [ "$TV_MODE" = "1" ]; then
   if ! grep -q "android:banner=" "$MANIFEST"; then
     sed -i 's/<application/<application android:banner="@drawable\/tv_banner"/' "$MANIFEST"
   fi
+  if ! grep -q "hardwareAccelerated" "$MANIFEST"; then
+    sed -i 's/<application/<application android:hardwareAccelerated="true"/' "$MANIFEST"
+  fi
   if ! grep -q "android.intent.category.LEANBACK_LAUNCHER" "$MANIFEST"; then
     sed -i 's/<category android:name="android.intent.category.LAUNCHER" \/>/<category android:name="android.intent.category.LAUNCHER" \/>\n                <category android:name="android.intent.category.LEANBACK_LAUNCHER" \/>/' "$MANIFEST"
+  fi
+  if ! grep -q "android.permission.ACCESS_NETWORK_STATE" "$MANIFEST"; then
+    sed -i 's/<\/manifest>/    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" \/>\n    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" \/>\n<\/manifest>/' "$MANIFEST"
   fi
   if ! grep -q "android.software.leanback" "$MANIFEST"; then
     sed -i 's/<\/manifest>/    <uses-feature android:name="android.software.leanback" android:required="false" \/>\n    <uses-feature android:name="android.hardware.touchscreen" android:required="false" \/>\n<\/manifest>/' "$MANIFEST"

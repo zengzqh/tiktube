@@ -141,3 +141,43 @@ body,
 .tv-mode [data-tv-card]:focus {
   transform: scale(1.035);
 }
+
+/* Android 6.0 (Chromium 44-66) TV fallbacks: aspect-ratio, flex/grid gap, and CSS Grid */
+@supports not (aspect-ratio: 16 / 9) {
+  .tv-mode .aspect-video {
+    height: 150px;
+  }
+  .tv-mode .aspect-\[9\/14\] {
+    height: 240px;
+  }
+  .tv-mode .aspect-\[9\/16\] {
+    height: 100%;
+    width: 56.25vh;
+  }
+}
+
+@supports not (gap: 1rem) {
+  .tv-mode .flex-wrap > * {
+    margin: 4px;
+  }
+  .tv-mode .grid {
+    margin: -6px;
+  }
+  .tv-mode .grid > * {
+    margin: 6px;
+  }
+}
+
+@supports not (display: grid) {
+  .tv-mode .grid {
+    display: -webkit-flex;
+    display: flex;
+    -webkit-flex-wrap: wrap;
+    flex-wrap: wrap;
+  }
+  .tv-mode .grid > * {
+    width: 23%;
+    margin: 1%;
+    box-sizing: border-box;
+  }
+}

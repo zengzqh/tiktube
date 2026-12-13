@@ -185,6 +185,27 @@ assert.equal(qr.modules[0][0], true);
 assert.equal(qr.modules[0][qr.size - 1], true);
 assert.equal(qr.modules[qr.size - 1][0], true);
 
+// Android 6.0 TV CSS & JS compatibility pipeline tests
+const { transformCssForAndroid6, transformJsForAndroid6 } = await import("../scripts/android6-compat");
+const compatCss = transformCssForAndroid6(`
+  :root { --color-rose-500: oklch(0.645 0.246 16.439); }
+  @property --tw-scale { syntax: "*"; inherits: false; }
+  @layer utilities {
+    .a { inset: 0; background-color: color-mix(in oklab, var(--color-rose-500) 20%, transparent); }
+    :where(.space-y-2>:not(:last-child)) { margin-block-end: 8px; }
+  }
+`);
+assert.equal(compatCss.includes("@layer"), false);
+assert.equal(compatCss.includes("@property"), false);
+assert.equal(compatCss.includes("oklch"), false);
+assert.equal(compatCss.includes("color-mix"), false);
+assert.equal(compatCss.includes(":where("), false);
+assert.ok(compatCss.includes("top:0") && compatCss.includes("rgba("));
+
+const compatJs = await transformJsForAndroid6(`const f = async (x) => x?.a ?? 1; console.log(f());`);
+assert.equal(compatJs.includes("?."), false);
+assert.equal(compatJs.includes("??"), false);
+
 store.resetAll();
 assert.equal(memory.has(progress.PROGRESS_KEY), false);
-console.log("Feature fixtures passed: saved progress, bounds, lists, speeds, TikTok-style Douyin/Kuaishou search & parsing, TV spatial nav, VLESS & QR, and URL safety.");
+console.log("Feature fixtures passed: saved progress, bounds, lists, speeds, TikTok-style Douyin/Kuaishou search & parsing, TV spatial nav, VLESS & QR, Android 6 compat, and URL safety.");

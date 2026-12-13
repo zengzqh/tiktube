@@ -692,15 +692,15 @@ export function TvShortPlayer({
       {...(!osd ? { "data-tv-player-keys": "1" } : {})}
       onClick={() => setOsd(true)}
     >
-      {/* 16:9 Ambient blurred backdrop so vertical shorts look natural on TV */}
+      {/* 16:9 Ambient backdrop optimized for Android 6 TV GPUs */}
       {cover && (
         <img
           src={cover}
           alt=""
-          className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-35 blur-3xl"
+          className="pointer-events-none absolute inset-0 h-full w-full scale-105 object-cover opacity-20"
         />
       )}
-      <div className="pointer-events-none absolute inset-0 bg-black/50" />
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black via-black/75 to-black/80" />
 
       <div className="relative z-10 flex h-full w-full items-center justify-center">
         {current.site === "tt" && embedFallback ? (
