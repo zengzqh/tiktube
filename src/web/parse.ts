@@ -38,10 +38,15 @@ const array = (v: unknown): any[] => Array.isArray(v) ? v : [];
 
 function douyinTimeFromId(id: string): number | undefined {
   if (!/^\d{15,24}$/.test(id)) return;
-  try {
-    const ts = Number(BigInt(id) >> 32n);
-    if (ts > 1451606400 && ts < 4102444800) return ts;
-  } catch { /* ignore */ }
+  let q = 0;
+  let rem = 0;
+  for (let i = 0; i < id.length; i++) {
+    const cur = rem * 10 + (id.charCodeAt(i) - 48);
+    const digit = Math.floor(cur / 4294967296);
+    q = q * 10 + digit;
+    rem = cur - digit * 4294967296;
+  }
+  if (q > 1451606400 && q < 4102444800) return q;
 }
 
 function normalizeTs(raw: unknown): number | undefined {
@@ -55,7 +60,13 @@ function urls(v: any, depth = 0): string[] {
   if (!v || depth > 4) return [];
   if (typeof v === "string") return [v];
   const values = Array.isArray(v) ? v : [v.url_list, v.urlList, v.UrlList, v.mainUrl, v.main_url, v.src, v.url, v.baseUrl, v.base_url, v.backupUrl, v.backup_url];
-  return values.slice(0, 12).flatMap((x: unknown) => urls(x, depth + 1));
+  const out: string[] = [];
+  const limit = Math.min(values.length, 12);
+  for (let i = 0; i < limit; i++) {
+    const sub = urls(values[i], depth + 1);
+    for (let j = 0; j < sub.length; j++) out.push(sub[j]);
+  }
+  return out;
 }
 function mp4(site: Site, ...raw: unknown[]): Source[] {
   const valid = urls(raw).map((u) => mediaUrl(site, u)).filter((u): u is string => !!u);
@@ -102,7 +113,12 @@ function kuaishou(o: any, refs: any): Video | undefined {
   if (typeof manifest === "string") {
     try { manifest = JSON.parse(manifest); } catch { manifest = null; }
   }
-  const tracks = array(manifest?.adaptationSet).flatMap((set) => array(set?.representation)).filter((r) => !/hev|h265/i.test(r?.codecs || ""));
+  const tracks: any[] = [];
+  for (const set of array(manifest?.adaptationSet)) {
+    for (const r of array(set?.representation)) {
+      if (!/hev|h265/i.test(r?.codecs || "")) tracks.push(r);
+    }
+  }
   const rawAuthorId = author?.id || author?.userId || photo.userId || photo.authorId;
   const authorId = rawAuthorId ? text(String(rawAuthorId), 128) : undefined;
   return {
@@ -249,7 +265,10 @@ export function collectHashtags(videos: Video[], extra: WebHashtag[] = []): WebH
   };
   for (const t of extra) add(t);
   for (const v of videos) {
-    for (const m of (v.title || "").matchAll(/#([^\s#.,!?;:，。！？；：]+)/g)) {
+    const titleStr = v.title || "";
+    const tagRe = /#([^\s#.,!?;:，。！？；：]+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = tagRe.exec(titleStr)) !== null) {
       const tag = m[1];
       if (!tag) continue;
       const key = tag.toLowerCase();
@@ -276,7 +295,9 @@ function assignedJSON(script: string, start: number) {
 
 export function parseDesktopHtml(site: Site, html: string, target?: string): Video[] {
   const batches: Video[][] = [];
-  for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+  const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = scriptRe.exec(html)) !== null) {
     const [, attrs, script] = match;
     if (!script || script.length > 5_000_000) continue;
     try {
@@ -284,8 +305,10 @@ export function parseDesktopHtml(site: Site, html: string, target?: string): Vid
         const raw = script.trim();
         batches.push(parsePayload(site, JSON.parse(raw.startsWith("%") ? decodeURIComponent(raw) : raw), target));
       } else {
-        for (const m of script.matchAll(/(?:__playinfo__|__INITIAL_STATE__|__APOLLO_STATE__|_ROUTER_DATA|__INIT_PROPS__|__SSR_DATA__)\s*=\s*/g)) {
-          batches.push(parsePayload(site, assignedJSON(script, m.index! + m[0].length), target));
+        const stateRe = /(?:__playinfo__|__INITIAL_STATE__|__APOLLO_STATE__|_ROUTER_DATA|__INIT_PROPS__|__SSR_DATA__)\s*=\s*/g;
+        let m: RegExpExecArray | null;
+        while ((m = stateRe.exec(script)) !== null) {
+          batches.push(parsePayload(site, assignedJSON(script, m.index + m[0].length), target));
         }
       }
     } catch { /* another script may contain the public state */ }
@@ -295,7 +318,9 @@ export function parseDesktopHtml(site: Site, html: string, target?: string): Vid
 
 export function parseDesktopHtmlUsers(site: Site, html: string): WebUser[] {
   const batches: WebUser[][] = [];
-  for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+  const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = scriptRe.exec(html)) !== null) {
     const [, attrs, script] = match;
     if (!script || script.length > 5_000_000) continue;
     try {
@@ -303,8 +328,10 @@ export function parseDesktopHtmlUsers(site: Site, html: string): WebUser[] {
         const raw = script.trim();
         batches.push(parseUsers(site, JSON.parse(raw.startsWith("%") ? decodeURIComponent(raw) : raw)));
       } else {
-        for (const m of script.matchAll(/(?:__INITIAL_STATE__|__APOLLO_STATE__|_ROUTER_DATA|__INIT_PROPS__|__SSR_DATA__)\s*=\s*/g)) {
-          batches.push(parseUsers(site, assignedJSON(script, m.index! + m[0].length)));
+        const stateRe = /(?:__INITIAL_STATE__|__APOLLO_STATE__|_ROUTER_DATA|__INIT_PROPS__|__SSR_DATA__)\s*=\s*/g;
+        let m: RegExpExecArray | null;
+        while ((m = stateRe.exec(script)) !== null) {
+          batches.push(parseUsers(site, assignedJSON(script, m.index + m[0].length)));
         }
       }
     } catch { /* another script may contain the public state */ }

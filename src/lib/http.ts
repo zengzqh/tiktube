@@ -272,11 +272,12 @@ export async function requestRaw(opts: {
 
   if (isNative) {
     const headers = nativeHeaders(opts.url, opts.headers);
-    if (vlessRoutingActive && typeof window !== "undefined" && typeof (window as any).LiteTTBridge?.nativeHttpRequest === "function") {
+    if (typeof window !== "undefined" && typeof (window as any).LiteTTBridge?.nativeHttpRequest === "function") {
+      const useProxy = !opts.directOnly && vlessRoutingActive;
       const bodyStr = opts.body !== undefined ? (typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body)) : "";
       const rawJson = await nativeBridgeCall(
         "http",
-        (reqId) => (window as any).LiteTTBridge.nativeHttpRequest(reqId, opts.url, method, JSON.stringify(headers), bodyStr, timeoutMs, true),
+        (reqId) => (window as any).LiteTTBridge.nativeHttpRequest(reqId, opts.url, method, JSON.stringify(headers), bodyStr, timeoutMs, useProxy),
         timeoutMs + 1500
       );
       if (rawJson) {
@@ -292,7 +293,7 @@ export async function requestRaw(opts: {
           setCookies,
         };
       }
-      throw new Error("vless http timeout");
+      throw new Error("native http timeout");
     }
     const call =
       method === "POST"

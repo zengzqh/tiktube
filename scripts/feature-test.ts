@@ -232,6 +232,17 @@ assert.equal(handleBackPress(), "handled");
 assert.equal(handleBackPress(), "exit");
 setRootBackHandler(null);
 
+// Android 6.0 JS & CDN compatibility checks (no BigInt, expanded domestic CDN allowlist)
+assert.ok(mediaUrl("kuaishou", "https://alimov2.a.kwimgs.com/upic/2026/01/01/test.mp4"));
+assert.ok(mediaUrl("douyin", "https://aweme.snssdk.com/aweme/v1/play/?video_id=abc"));
+assert.ok(mediaUrl("bili", "https://xy123.mcdn.bilivideo.cn/test.mp4"));
+assert.ok(mediaUrl("bili", "https://cdn.szbdyd.com/test.mp4"));
+const { ttVideoTimestamp } = await import("../src/lib/tiktok");
+assert.equal(ttVideoTimestamp({ id: "7333444555666777888" }), 1707450616);
+const { signTikTokQuery } = await import("../src/lib/tiktokSign");
+const signedQuery = signTikTokQuery([["aid", "1988"], ["count", "12"]], { userAgent: "Mozilla/5.0" });
+assert.ok(signedQuery.includes("X-Bogus=") && signedQuery.includes("X-Gnarly="));
+
 store.resetAll();
 assert.equal(memory.has(progress.PROGRESS_KEY), false);
 console.log("Feature fixtures passed: saved progress, bounds, lists, speeds, TikTok-style Douyin/Kuaishou search & parsing, TV spatial nav, VLESS & QR, Android 6 compat, and URL safety.");

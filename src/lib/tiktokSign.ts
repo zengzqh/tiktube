@@ -374,7 +374,7 @@ export function seal(payload: Uint8Array, key: readonly number[]): string {
 }
 
 function clockNonce(): number {
-  return Number((BigInt(Date.now()) * 1000n) & 0xffffffffn);
+  return (Date.now() * 1000) >>> 0;
 }
 
 function randomKey(): number[] {

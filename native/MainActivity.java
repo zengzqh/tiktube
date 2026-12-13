@@ -163,6 +163,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        TlsCompat.init(this);
         registerPlugin(DesktopPages.class);
         super.onCreate(savedInstanceState);
         startStreamServerIfNeeded();
@@ -431,11 +432,12 @@ public class MainActivity extends BridgeActivity {
     /** Desktop sites are isolated from the TikTok stream cache and cookie jar. */
     private enum MediaSite {
         DOUYIN("https://www.douyin.com", "douyinvod.com", "douyincdn.com", "douyinpic.com", "douyin.com",
+                "iesdouyin.com", "snssdk.com", "zijieapi.com", "pstatp.com", "bytegecko.com", "byteoversea.com",
                 "amemv.com", "bytecdn.cn", "bytev.com", "bytev.biz", "byteimg.com", "bytedance.com"),
-        KUAISHOU("https://www.kuaishou.com", "kwaivideo.com", "kwaicdn.com", "kwai.net", "gifshow.com",
-                "yximgs.com", "ks-cdn.com", "kuaishou.com", "kuaishouzt.com", "ksapisrv.com"),
+        KUAISHOU("https://www.kuaishou.com", "kwaivideo.com", "kwaicdn.com", "kwimgs.com", "eckwai.com", "kwai.com",
+                "kwai.net", "gifshow.com", "yximgs.com", "ks-cdn.com", "kuaishou.com", "kuaishouzt.com", "ksapisrv.com"),
         BILI("https://www.bilibili.com", "bilivideo.com", "bilivideo.cn", "bilivideo.net", "biliapi.net",
-                "hdslb.com", "upos-hz-mirrorakam.akamaized.net");
+                "biliapi.com", "hdslb.com", "szbdyd.com", "acgvideo.com", "akamaized.net", "upos-hz-mirrorakam.akamaized.net");
 
         final String origin;
         final String[] domains;
@@ -694,6 +696,7 @@ public class MainActivity extends BridgeActivity {
                         ? Proxy.NO_PROXY
                         : vlessProxy.getJavaProxy();
                 conn = (HttpURLConnection) url.openConnection(mediaProxy);
+                TlsCompat.apply(conn);
                 conn.setInstanceFollowRedirects(false);
                 conn.setUseCaches(false);
                 conn.setConnectTimeout(8000);
@@ -849,6 +852,7 @@ public class MainActivity extends BridgeActivity {
                 if (!host.equals("tiktok.com") && !host.endsWith(".tiktok.com")) return null;
 
                 conn = (HttpURLConnection) url.openConnection(vlessProxy.getJavaProxy());
+                TlsCompat.apply(conn);
                 conn.setInstanceFollowRedirects(false);
                 conn.setUseCaches(false);
                 conn.setConnectTimeout(7500);

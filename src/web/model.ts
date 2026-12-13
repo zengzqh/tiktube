@@ -81,22 +81,30 @@ export function tagUrl(site: ShortSite, tag: string) {
     ? `${ORIGIN.douyin}/search/${encodeURIComponent(`#${clean}`)}?type=video`
     : `${ORIGIN.kuaishou}/search/video?searchKey=${encodeURIComponent(clean)}`;
 }
+function queryParam(search: string, key: string): string | undefined {
+  if (!search) return;
+  const rx = new RegExp(`(?:^|[?&])${key}=([^&]*)`);
+  const m = search.match(rx);
+  if (!m) return;
+  try { return decodeURIComponent(m[1].replace(/\+/g, " ")); } catch { return m[1]; }
+}
+
 export function videoId(site: Site, input: string): string | undefined {
   if (site === "bili" && validId(site, input)) return input;
   if (site === "douyin" && /^\d{15,24}$/.test(input.trim())) return input.trim();
   try {
     const url = new URL(input, ORIGIN[site]);
     if (url.origin !== ORIGIN[site]) return;
-    const id = (site === "douyin" && url.searchParams.get("modal_id")) ||
+    const id = (site === "douyin" && queryParam(url.search, "modal_id")) ||
       url.pathname.match(site === "kuaishou" ? /^\/short-video\/([\w-]+)/ : /^\/video\/([\w-]+)/)?.[1];
     if (id && validId(site, id)) return id;
   } catch { /* not a link */ }
 }
 
 const CDN: Record<Site, string[]> = {
-  douyin: ["douyinvod.com", "douyincdn.com", "douyinpic.com", "douyin.com", "amemv.com", "bytecdn.cn", "bytev.com", "bytev.biz", "byteimg.com", "bytedance.com"],
-  kuaishou: ["kwaivideo.com", "kwaicdn.com", "kwai.net", "gifshow.com", "yximgs.com", "ks-cdn.com", "kuaishou.com", "kuaishouzt.com", "ksapisrv.com"],
-  bili: ["bilivideo.com", "bilivideo.cn", "bilivideo.net", "biliapi.net", "hdslb.com", "upos-hz-mirrorakam.akamaized.net"],
+  douyin: ["douyinvod.com", "douyincdn.com", "douyinpic.com", "douyin.com", "iesdouyin.com", "snssdk.com", "zijieapi.com", "pstatp.com", "bytegecko.com", "byteoversea.com", "amemv.com", "bytecdn.cn", "bytev.com", "bytev.biz", "byteimg.com", "bytedance.com"],
+  kuaishou: ["kwaivideo.com", "kwaicdn.com", "kwimgs.com", "eckwai.com", "kwai.com", "kwai.net", "gifshow.com", "yximgs.com", "ks-cdn.com", "kuaishou.com", "kuaishouzt.com", "ksapisrv.com"],
+  bili: ["bilivideo.com", "bilivideo.cn", "bilivideo.net", "biliapi.net", "biliapi.com", "hdslb.com", "szbdyd.com", "acgvideo.com", "akamaized.net", "upos-hz-mirrorakam.akamaized.net"],
 };
 
 /** Never treat a scraped URL as an arbitrary proxy destination. Android checks each redirect too. */
@@ -121,7 +129,7 @@ export function channelLink(site: Site, href: string): string | undefined {
   if (!href || href.length > 400) return;
   try {
     const url = new URL(href, ORIGIN[site]);
-    if (url.origin !== ORIGIN[site] || url.username || url.password || url.searchParams.has("modal_id")) return;
+    if (url.origin !== ORIGIN[site] || url.username || url.password || /(?:^|[?&])modal_id=/.test(url.search)) return;
     const pattern = {
       douyin: /^\/(?:channel|jingxuan|discover|hot|tag)(?:\/|$)/,
       kuaishou: /^\/(?:brilliant|channel|tag|new-reco)(?:\/|$)/,
@@ -133,31 +141,33 @@ export function channelLink(site: Site, href: string): string | undefined {
 
 export function mergeVideos(...batches: Video[][]): Video[] {
   const byId = new Map<string, Video>();
-  for (const video of batches.flat()) {
-    const prev = byId.get(video.id);
-    if (!prev) byId.set(video.id, video);
-    else {
-      byId.set(video.id, {
-        ...prev,
-        title: prev.title || video.title,
-        author: prev.author || video.author,
-        authorId: prev.authorId || video.authorId,
-        avatar: prev.avatar || video.avatar,
-        cover: prev.cover || video.cover,
-        duration: prev.duration || video.duration,
-        views: prev.views || video.views,
-        likes: prev.likes ?? video.likes,
-        comments: prev.comments ?? video.comments,
-        shares: prev.shares ?? video.shares,
-        plays: prev.plays ?? video.plays,
-        music: prev.music || video.music,
-        createTime: prev.createTime ?? video.createTime,
-        w: prev.w ?? video.w,
-        h: prev.h ?? video.h,
-        cat: prev.cat || video.cat,
-        cid: prev.cid || video.cid,
-        sources: video.sources?.length ? video.sources : prev.sources,
-      });
+  for (const batch of batches) {
+    for (const video of batch) {
+      const prev = byId.get(video.id);
+      if (!prev) byId.set(video.id, video);
+      else {
+        byId.set(video.id, {
+          ...prev,
+          title: prev.title || video.title,
+          author: prev.author || video.author,
+          authorId: prev.authorId || video.authorId,
+          avatar: prev.avatar || video.avatar,
+          cover: prev.cover || video.cover,
+          duration: prev.duration || video.duration,
+          views: prev.views || video.views,
+          likes: prev.likes ?? video.likes,
+          comments: prev.comments ?? video.comments,
+          shares: prev.shares ?? video.shares,
+          plays: prev.plays ?? video.plays,
+          music: prev.music || video.music,
+          createTime: prev.createTime ?? video.createTime,
+          w: prev.w ?? video.w,
+          h: prev.h ?? video.h,
+          cat: prev.cat || video.cat,
+          cid: prev.cid || video.cid,
+          sources: video.sources?.length ? video.sources : prev.sources,
+        });
+      }
     }
   }
   return [...byId.values()];
@@ -165,23 +175,25 @@ export function mergeVideos(...batches: Video[][]): Video[] {
 
 export function mergeUsers(...batches: WebUser[][]): WebUser[] {
   const byKey = new Map<string, WebUser>();
-  for (const user of batches.flat()) {
-    if (!user?.id && !user?.name) continue;
-    const key = (user.id || user.name).toLowerCase();
-    const prev = byKey.get(key);
-    if (!prev) byKey.set(key, user);
-    else {
-      byKey.set(key, {
-        ...prev,
-        name: prev.name || user.name,
-        handle: prev.handle || user.handle,
-        avatar: prev.avatar || user.avatar,
-        bio: prev.bio || user.bio,
-        followers: prev.followers ?? user.followers,
-        likes: prev.likes ?? user.likes,
-        videos: prev.videos ?? user.videos,
-        verified: prev.verified || user.verified,
-      });
+  for (const batch of batches) {
+    for (const user of batch) {
+      if (!user?.id && !user?.name) continue;
+      const key = (user.id || user.name).toLowerCase();
+      const prev = byKey.get(key);
+      if (!prev) byKey.set(key, user);
+      else {
+        byKey.set(key, {
+          ...prev,
+          name: prev.name || user.name,
+          handle: prev.handle || user.handle,
+          avatar: prev.avatar || user.avatar,
+          bio: prev.bio || user.bio,
+          followers: prev.followers ?? user.followers,
+          likes: prev.likes ?? user.likes,
+          videos: prev.videos ?? user.videos,
+          verified: prev.verified || user.verified,
+        });
+      }
     }
   }
   return [...byKey.values()];

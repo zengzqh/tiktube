@@ -25,9 +25,12 @@ function capture(site: Site, page: DesktopWindow) {
   };
   const allowed = (url: string) => {
     try {
-      const { origin, pathname, searchParams } = new URL(url);
-      if (site === "bili") return origin === "https://api.bilibili.com" && /^\/x\/(web-interface|player)\//.test(pathname)
-        && (!target || !searchParams.has("bvid") || searchParams.get("bvid") === target);
+      const { origin, pathname, search } = new URL(url);
+      if (site === "bili") {
+        const bm = (search || "").match(/[?&]bvid=([^&]+)/);
+        return origin === "https://api.bilibili.com" && /^\/x\/(web-interface|player)\//.test(pathname)
+          && (!target || !bm || decodeURIComponent(bm[1]) === target);
+      }
       if (origin !== ORIGIN[site]) return false;
       return site === "douyin"
         ? /^\/aweme\/v1\/web\/(aweme|tab|search|general|channel|discover|user|hot|challenge|sug)\//.test(pathname)

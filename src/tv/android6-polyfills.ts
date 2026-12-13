@@ -27,6 +27,20 @@
     };
   }
 
+  if (typeof Promise !== "undefined" && typeof (Promise as any).allSettled !== "function") {
+    (Promise as any).allSettled = function (promises: Iterable<any>) {
+      const list = Array.from(promises || []);
+      return Promise.all(
+        list.map((item) =>
+          Promise.resolve(item).then(
+            (value) => ({ status: "fulfilled", value }),
+            (reason) => ({ status: "rejected", reason })
+          )
+        )
+      );
+    };
+  }
+
   if (typeof Object.entries !== "function") {
     Object.entries = function (obj: any) {
       const keys = Object.keys(obj);
@@ -92,6 +106,87 @@
       };
       flatten(this, depth);
       return out;
+    };
+  }
+
+  if (!(Array.prototype as any).flatMap) {
+    (Array.prototype as any).flatMap = function (cb: (val: any, idx: number, arr: any[]) => any, thisArg?: any) {
+      const out: any[] = [];
+      for (let i = 0; i < this.length; i++) {
+        if (!(i in this)) continue;
+        const mapped = cb.call(thisArg, this[i], i, this);
+        if (Array.isArray(mapped)) {
+          for (let j = 0; j < mapped.length; j++) out.push(mapped[j]);
+        } else {
+          out.push(mapped);
+        }
+      }
+      return out;
+    };
+  }
+
+  if (!(String.prototype as any).matchAll) {
+    (String.prototype as any).matchAll = function (rx: RegExp | string) {
+      const src = String(this);
+      const flags = rx instanceof RegExp ? (rx.flags.indexOf("g") >= 0 ? rx.flags : rx.flags + "g") : "g";
+      const re = new RegExp(rx instanceof RegExp ? rx.source : String(rx), flags);
+      if (rx instanceof RegExp) re.lastIndex = rx.lastIndex;
+      const matches: RegExpExecArray[] = [];
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(src)) !== null) {
+        matches.push(m);
+        if (m[0] === "") re.lastIndex++;
+      }
+      return matches[Symbol.iterator]();
+    };
+  }
+
+  if (typeof g.URLSearchParams === "undefined") {
+    g.URLSearchParams = class SimpleURLSearchParams {
+      private pairs: Array<[string, string]> = [];
+      constructor(init?: string | Record<string, string> | Array<[string, string]>) {
+        if (!init) return;
+        if (typeof init === "string") {
+          const qs = init.charAt(0) === "?" ? init.slice(1) : init;
+          if (!qs) return;
+          for (const part of qs.split("&")) {
+            if (!part) continue;
+            const eq = part.indexOf("=");
+            const k = eq >= 0 ? part.slice(0, eq) : part;
+            const v = eq >= 0 ? part.slice(eq + 1) : "";
+            this.pairs.push([decodeURIComponent(k.replace(/\+/g, " ")), decodeURIComponent(v.replace(/\+/g, " "))]);
+          }
+        } else if (Array.isArray(init)) {
+          for (const [k, v] of init) this.pairs.push([String(k), String(v)]);
+        } else if (typeof init === "object") {
+          for (const k of Object.keys(init)) this.pairs.push([k, String(init[k])]);
+        }
+      }
+      append(k: string, v: string) { this.pairs.push([String(k), String(v)]); }
+      set(k: string, v: string) {
+        const key = String(k);
+        this.pairs = this.pairs.filter(([p]) => p !== key);
+        this.pairs.push([key, String(v)]);
+      }
+      has(k: string) { return this.pairs.some(([p]) => p === String(k)); }
+      get(k: string) {
+        const hit = this.pairs.find(([p]) => p === String(k));
+        return hit ? hit[1] : null;
+      }
+      delete(k: string) { this.pairs = this.pairs.filter(([p]) => p !== String(k)); }
+      toString() {
+        return this.pairs
+          .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+          .join("&");
+      }
+    };
+  }
+
+  if (typeof g.ResizeObserver === "undefined") {
+    g.ResizeObserver = class SimpleResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
     };
   }
 

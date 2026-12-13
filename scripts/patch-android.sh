@@ -7,10 +7,10 @@ TV_MODE="${TV_MODE:-0}"
 
 PKG_DIR="android/app/src/main/java/com/liteview/app"
 mkdir -p "$PKG_DIR"
-cp native/MainActivity.java native/DesktopPages.java native/VlessProxy.java "$PKG_DIR/"
+cp native/MainActivity.java native/DesktopPages.java native/VlessProxy.java native/TlsCompat.java "$PKG_DIR/"
 ASSETS="android/app/src/main/assets"
 mkdir -p "$ASSETS"
-cp native/youtube-rate.js "$ASSETS/"
+cp native/youtube-rate.js native/cacerts.pem "$ASSETS/"
 npx esbuild src/web/capture.ts --bundle --minify --target=es2015 --outfile="$ASSETS/desktop.js"
 echo "✔ MainActivity 已替换（禁用磁盘缓存）"
 

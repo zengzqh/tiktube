@@ -190,9 +190,9 @@ public final class VlessProxy {
     }
 
     private static final String[] DOMESTIC_DIRECT_SUFFIXES = new String[]{
-            "bilibili.com", "bilivideo.com", "bilivideo.cn", "hdslb.com", "biliapi.net", "biliapi.com", "acgvideo.com",
-            "douyin.com", "douyinvod.com", "douyinpic.com", "iesdouyin.com", "byteimg.com", "bytedance.com", "snssdk.com", "amemv.com",
-            "kuaishou.com", "kwai.com", "kwaicdn.com", "kwaivideo.com", "yximgs.com", "gifshow.com", "eckwai.com"
+            "bilibili.com", "bilivideo.com", "bilivideo.cn", "bilivideo.net", "hdslb.com", "biliapi.net", "biliapi.com", "acgvideo.com", "szbdyd.com", "akamaized.net",
+            "douyin.com", "douyinvod.com", "douyincdn.com", "douyinpic.com", "iesdouyin.com", "byteimg.com", "bytedance.com", "snssdk.com", "amemv.com", "zijieapi.com", "pstatp.com", "bytegecko.com", "bytecdn.cn", "bytev.com", "bytev.biz",
+            "kuaishou.com", "kwai.com", "kwaicdn.com", "kwaivideo.com", "kwimgs.com", "yximgs.com", "gifshow.com", "eckwai.com", "ks-cdn.com", "kuaishouzt.com", "ksapisrv.com"
     };
 
     public static boolean isDomesticDirectHost(String host) {
@@ -321,7 +321,9 @@ public final class VlessProxy {
                 throw new IOException("unsupported scheme");
             }
             Proxy proxy = (useProxy && !isDomesticDirectHost(url.getHost())) ? getJavaProxy() : Proxy.NO_PROXY;
+            if (appContext != null) TlsCompat.init(appContext);
             conn = (HttpURLConnection) url.openConnection(proxy);
+            TlsCompat.apply(conn);
             conn.setInstanceFollowRedirects(true);
             conn.setConnectTimeout(Math.min(Math.max(timeoutMs, 4000), 8000));
             conn.setReadTimeout(timeoutMs);
@@ -1093,7 +1095,7 @@ public final class VlessProxy {
 
     private static SSLSocketFactory createSslFactory(boolean allowInsecure) throws IOException {
         if (!allowInsecure) {
-            return (SSLSocketFactory) SSLSocketFactory.getDefault();
+            return TlsCompat.getSocketFactory();
         }
         try {
             TrustManager[] trustAll = new TrustManager[]{

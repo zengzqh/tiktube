@@ -136,16 +136,24 @@ function urlOf(v: any): string | undefined {
   return undefined;
 }
 
+function snowflakeHigh32(id: string): number {
+  let q = 0;
+  let rem = 0;
+  for (let i = 0; i < id.length; i++) {
+    const cur = rem * 10 + (id.charCodeAt(i) - 48);
+    const digit = Math.floor(cur / 4294967296);
+    q = q * 10 + digit;
+    rem = cur - digit * 4294967296;
+  }
+  return q;
+}
+
 /** 从 TikTok 雪花 ID 高 32 位推算发布时间戳（秒） */
 export function ttVideoTimestamp(v: { id: string; createTime?: number }): number | undefined {
   if (v.createTime && v.createTime > 1_400_000_000) return v.createTime;
   if (/^\d{15,22}$/.test(v.id)) {
-    try {
-      const ts = Number(BigInt(v.id) >> 32n);
-      if (ts > 1_450_000_000 && ts < 4_000_000_000) return ts;
-    } catch {
-      /* ignore */
-    }
+    const ts = snowflakeHigh32(v.id);
+    if (ts > 1_450_000_000 && ts < 4_000_000_000) return ts;
   }
   return undefined;
 }
@@ -1175,11 +1183,11 @@ export class TTFeed {
 
 function sortByNewestId(list: TTVideo[]): TTVideo[] {
   return [...list].sort((a, b) => {
-    try {
-      return BigInt(b.id) > BigInt(a.id) ? 1 : -1;
-    } catch {
-      return (b.createTime || 0) - (a.createTime || 0);
+    if (/^\d+$/.test(a.id) && /^\d+$/.test(b.id)) {
+      if (a.id.length !== b.id.length) return b.id.length - a.id.length;
+      return b.id > a.id ? 1 : b.id < a.id ? -1 : 0;
     }
+    return (b.createTime || 0) - (a.createTime || 0);
   });
 }
 

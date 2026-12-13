@@ -564,6 +564,9 @@ export function TvBiliPlayer({
           playsInline
           muted={muted}
           poster={item.cover}
+          onCanPlay={(e) => {
+            if (!paused && e.currentTarget.paused) void e.currentTarget.play().catch(() => {});
+          }}
           onError={fail}
           onPlay={() => setPaused(false)}
           onPause={() => setPaused(true)}
@@ -965,6 +968,9 @@ export function TvShortPlayer({
             loop
             playsInline
             muted={muted}
+            onCanPlay={(e) => {
+              if (!paused && e.currentTarget.paused) void e.currentTarget.play().catch(() => {});
+            }}
             onPlay={() => setPaused(false)}
             onPause={() => setPaused(true)}
             onTimeUpdate={(e) => {
