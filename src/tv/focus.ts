@@ -231,6 +231,9 @@ export function useTvNavigation(enabled: boolean) {
       if (next) {
         e.preventDefault();
         focusElement(next);
+      } else if (dir === "left" && scope.getAttribute("data-tv-scope") === "root") {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("lite-tv-left-edge"));
       }
     };
 

@@ -736,7 +736,7 @@ export async function ttCreator(uniqueId: string, cat?: string): Promise<TTCreat
 
   const job = (async (): Promise<TTCreator> => {
     try {
-      const html = await getText(`${ORIGIN}/embed/@${encodeURIComponent(clean)}`, undefined, 5000);
+      const html = await getText(`${ORIGIN}/embed/@${encodeURIComponent(clean)}`, undefined, 8000);
       const d = extractScriptJson(html, "__FRONTITY_CONNECT_STATE__");
       const entry: any = Object.values(d.source?.data || {}).find((e: any) => e && (e.userInfo || e.videoList));
       const ui = entry?.userInfo;
@@ -903,7 +903,7 @@ export async function ttDesktopVideo(author: string, id: string, force = false):
         const res = await requestRaw({
           url,
           method: "GET",
-          timeoutMs: 5500,
+          timeoutMs: 8000,
           headers: {
             Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             Referer: `${ORIGIN}/`,

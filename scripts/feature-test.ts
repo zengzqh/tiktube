@@ -206,6 +206,22 @@ const compatJs = await transformJsForAndroid6(`const f = async (x) => x?.a ?? 1;
 assert.equal(compatJs.includes("?."), false);
 assert.equal(compatJs.includes("??"), false);
 
+// Douyin iesdouyin _ROUTER_DATA SSR parsing & TV spatial left-edge check
+const routerHtml = `<html><script>window._ROUTER_DATA = {"loaderData":{"video_page":{"videoInfoRes":{"item_list":[{"aweme_id":"7333444555666777888","desc":"SSR测试","author":{"nickname":"测试号","sec_uid":"MS4wLjAB_test"},"video":{"play_addr":{"url_list":["https://v26-web.douyinvod.com/test.mp4"]}}}]}}}}</script></html>`;
+const routerVideos = parseDesktopHtml("douyin", routerHtml, "7333444555666777888");
+assert.equal(routerVideos.length, 1);
+assert.equal(routerVideos[0].id, "7333444555666777888");
+assert.ok(routerVideos[0].sources?.[0]?.src.includes("douyinvod.com"));
+
+assert.equal(
+  pickSpatialNext(
+    { left: 20, top: 100, right: 220, bottom: 200 },
+    [{ item: "rightCard", rect: { left: 260, top: 100, right: 460, bottom: 200 } }],
+    "left"
+  ),
+  undefined
+);
+
 store.resetAll();
 assert.equal(memory.has(progress.PROGRESS_KEY), false);
 console.log("Feature fixtures passed: saved progress, bounds, lists, speeds, TikTok-style Douyin/Kuaishou search & parsing, TV spatial nav, VLESS & QR, Android 6 compat, and URL safety.");

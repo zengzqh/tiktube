@@ -163,7 +163,7 @@ export function parsePayload(site: Site, data: any, target?: string): Video[] {
       const v = site === "douyin" ? douyin(o) : site === "kuaishou" ? kuaishou(o, refs) : bili(o);
       if (v && (!target || target === v.id)) result.push(v);
     }
-    for (const entry of Object.values(o)) visit(entry, depth + 1);
+    for (const k of Object.keys(o)) visit(o[k], depth + 1);
   };
   visit(data, 0);
   if (site === "bili" && target && validId(site, target)) {
@@ -225,7 +225,7 @@ export function parseUsers(site: Site, data: any): WebUser[] {
       const u = site === "douyin" ? douyinUser(o) : kuaishouUser(o, refs);
       if (u) found.push(u);
     }
-    for (const entry of Object.values(o)) visit(entry, depth + 1);
+    for (const k of Object.keys(o)) visit(o[k], depth + 1);
   };
   visit(data, 0);
   return mergeUsers(found);
@@ -375,7 +375,9 @@ export function readCards(site: Site, doc: Document): Page {
   const videos: Video[] = [];
   const channels: Page["channels"] = [];
   const users: WebUser[] = [];
-  for (const a of doc.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+  const anchors = Array.prototype.slice.call(doc.querySelectorAll("a[href]")) as HTMLAnchorElement[];
+  for (let i = 0; i < anchors.length; i++) {
+    const a = anchors[i];
     const href = a.getAttribute("href") || "";
     const id = videoId(site, href);
     if (!id) {

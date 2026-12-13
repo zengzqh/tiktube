@@ -29,6 +29,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.Proxy;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
@@ -663,16 +664,19 @@ public class MainActivity extends BridgeActivity {
             HttpURLConnection conn = null;
             try {
                 URL url = new URL(current);
-                conn = (HttpURLConnection) url.openConnection(vlessProxy.getJavaProxy());
+                Proxy mediaProxy = (site != null || VlessProxy.isDomesticDirectHost(url.getHost()))
+                        ? Proxy.NO_PROXY
+                        : vlessProxy.getJavaProxy();
+                conn = (HttpURLConnection) url.openConnection(mediaProxy);
                 conn.setInstanceFollowRedirects(false);
                 conn.setUseCaches(false);
-                conn.setConnectTimeout(6500);
-                // Bound header wait, but retain tolerance for buffering after response headers.
-                conn.setReadTimeout(5000);
+                conn.setConnectTimeout(8000);
+                // Bound header wait, but retain tolerance for buffering over VLESS proxy.
+                conn.setReadTimeout(9500);
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("User-Agent", DESKTOP_UA);
                 conn.setRequestProperty("Accept", "*/*");
-                conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+                conn.setRequestProperty("Accept-Language", site != null ? "zh-CN,zh;q=0.9,en;q=0.8" : "en-US,en;q=0.9");
                 conn.setRequestProperty("Accept-Encoding", "identity");
                 conn.setRequestProperty("Referer", origin + "/");
                 if (withOrigin) {
@@ -821,8 +825,8 @@ public class MainActivity extends BridgeActivity {
                 conn = (HttpURLConnection) url.openConnection(vlessProxy.getJavaProxy());
                 conn.setInstanceFollowRedirects(false);
                 conn.setUseCaches(false);
-                conn.setConnectTimeout(5500);
-                conn.setReadTimeout(7500);
+                conn.setConnectTimeout(7500);
+                conn.setReadTimeout(10000);
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("User-Agent", DESKTOP_UA);
                 conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");

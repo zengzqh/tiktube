@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
+  ChevronLeft,
   Feather,
   MonitorSmartphone,
   Play,
@@ -31,7 +32,7 @@ import {
 } from "../lib/youtube";
 import { mergeVideos, SITE_NAME, type Channel, type Site, type Video } from "../web/model";
 import { browse, channelsFor, formatWebDuration } from "../web/source";
-import { useTvNavigation } from "./focus";
+import { focusElement, focusFirstInScope, useTvKeys, useTvNavigation } from "./focus";
 import { TvBiliPlayer, TvShortPlayer, TvYtPlayer, type TvShortEntry } from "./TvPlayers";
 import { TvProxyModal } from "./TvProxyModal";
 import { TvSearch, type TvPlatform } from "./TvSearch";
@@ -59,10 +60,23 @@ export function TvApp({
   const p = usePrefs();
 
   const [nav, setNav] = useState<TvNav>("yt");
+  const [navCollapsed, setNavCollapsed] = useState(false);
+  const asideRef = useRef<HTMLElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
   const [lastPlatform, setLastPlatform] = useState<TvPlatform>("yt");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [catsOpen, setCatsOpen] = useState(false);
   const [proxyOpen, setProxyOpen] = useState(false);
+
+  const revealNav = useCallback(() => {
+    setNavCollapsed(false);
+    window.setTimeout(() => {
+      const target = asideRef.current?.querySelector<HTMLElement>("[data-tv-nav-active]") ||
+        asideRef.current?.querySelector<HTMLElement>("button");
+      if (target) focusElement(target);
+      else focusFirstInScope();
+    }, 30);
+  }, []);
 
   const activeVlessNode = useMemo(
     () => p.vlessNodes.find((n) => n.id === p.vlessActiveId),
@@ -77,6 +91,30 @@ export function TvApp({
   const [playingYt, setPlayingYt] = useState<YTVideo | null>(null);
   const [playingBili, setPlayingBili] = useState<Video | null>(null);
   const [playingShort, setPlayingShort] = useState<{ entries: TvShortEntry[]; index: number } | null>(null);
+
+  const hasOverlayOpen = Boolean(playingYt || playingBili || playingShort || settingsOpen || catsOpen || proxyOpen);
+
+  useEffect(() => {
+    const onLeftEdge = () => {
+      if (hasOverlayOpen) return;
+      revealNav();
+    };
+    window.addEventListener("lite-tv-left-edge", onLeftEdge);
+    return () => window.removeEventListener("lite-tv-left-edge", onLeftEdge);
+  }, [hasOverlayOpen, revealNav]);
+
+  useTvKeys((act) => {
+    if (act !== "menu" || hasOverlayOpen) return;
+    if (navCollapsed) {
+      revealNav();
+    } else {
+      setNavCollapsed(true);
+      window.setTimeout(() => {
+        const firstMain = mainRef.current?.querySelector<HTMLElement>("button:not([disabled]),a[href],input:not([disabled])");
+        if (firstMain) focusElement(firstMain);
+      }, 30);
+    }
+  });
 
   // YouTube TV home feed
   const [ytTopicList, setYtTopicList] = useState<YTTopic[]>([]);
@@ -106,7 +144,11 @@ export function TvApp({
     kuaishou: [],
     bili: [],
   });
-  const [webLoading, setWebLoading] = useState(false);
+  const [webLoading, setWebLoading] = useState<Record<Site, boolean>>({
+    douyin: false,
+    kuaishou: false,
+    bili: false,
+  });
   const webPageRef = useRef<Record<Site, { page: number; cursor?: string; end: boolean }>>({
     douyin: { page: 1, end: false },
     kuaishou: { page: 1, end: false },
@@ -198,7 +240,7 @@ export function TvApp({
       setWebVideos((prev) => ({ ...prev, [site]: [] }));
     }
     if (state.end) return;
-    setWebLoading(true);
+    setWebLoading((prev) => ({ ...prev, [site]: true }));
     const ctl = new AbortController();
     try {
       const opts = channelsFor(site, webLiveChannels[site]);
@@ -216,7 +258,7 @@ export function TvApp({
     } catch {
       // ignore
     } finally {
-      setWebLoading(false);
+      setWebLoading((prev) => ({ ...prev, [site]: false }));
     }
   }, [webLiveChannels]);
 
@@ -226,7 +268,7 @@ export function TvApp({
       void loadYt("推荐");
     } else if (nav === "tt" && ttVideos.length === 0 && !ttLoading) {
       void loadTt(false);
-    } else if ((nav === "douyin" || nav === "kuaishou" || nav === "bili") && webVideos[nav].length === 0 && !webLoading) {
+    } else if ((nav === "douyin" || nav === "kuaishou" || nav === "bili") && webVideos[nav].length === 0 && !webLoading[nav]) {
       void loadWeb(nav, webChannel[nav], false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -247,8 +289,15 @@ export function TvApp({
 
   return (
     <div className="fixed inset-0 flex overflow-hidden bg-[#0a0b0e] text-white" data-tv-scope="root">
-      {/* Left TV Navigation Rail */}
-      <aside className="flex w-60 shrink-0 flex-col border-r border-white/10 bg-[#11131a] p-5">
+      {/* Left TV Navigation Rail (auto-hides when focus moves right into content) */}
+      <aside
+        ref={asideRef}
+        className={
+          navCollapsed
+            ? "hidden"
+            : "flex w-60 shrink-0 flex-col border-r border-white/10 bg-[#11131a] p-5"
+        }
+      >
         <div className="flex items-center gap-3 px-2 pb-6">
           <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-rose-500 to-orange-400 shadow-lg">
             <Feather className="h-6 w-6 text-white" />
@@ -269,6 +318,7 @@ export function TvApp({
               <button
                 key={item.id}
                 data-tv-autofocus={idx === 0 ? "" : undefined}
+                data-tv-nav-active={active ? "" : undefined}
                 onClick={() => selectNav(item.id)}
                 className={`flex w-full items-center justify-between rounded-2xl px-4 py-3 text-left transition ${
                   active ? "bg-white text-black shadow-lg" : "bg-white/[0.04] text-white/80 hover:bg-white/10"
@@ -329,16 +379,35 @@ export function TvApp({
       </aside>
 
       {/* Main 10-foot Stage */}
-      <main className="min-w-0 flex-1 overflow-y-auto px-8 py-6">
+      <main
+        ref={mainRef}
+        onFocusCapture={(e) => {
+          if (!(e.target as HTMLElement)?.hasAttribute?.("data-tv-nav-reveal")) {
+            setNavCollapsed(true);
+          }
+        }}
+        className="min-w-0 flex-1 overflow-y-auto px-8 py-6"
+      >
         {/* Top bar */}
         <header className="mb-6 flex items-center justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-extrabold tracking-tight">
-              {NAV_ITEMS.find((x) => x.id === nav)?.label}
-            </h1>
-            <p className="mt-0.5 text-sm text-white/50">
-              方向键移动焦点 · OK 播放/确认 · 返回键退出 · 菜单键显隐控制栏
-            </p>
+          <div className="flex items-center gap-3.5">
+            {navCollapsed && (
+              <button
+                data-tv-nav-reveal=""
+                onClick={revealNav}
+                className="flex items-center gap-1 rounded-2xl bg-white/10 px-3.5 py-2.5 text-sm font-semibold text-white/90"
+              >
+                <ChevronLeft className="h-4 w-4" /> 导航
+              </button>
+            )}
+            <div>
+              <h1 className="text-2xl font-extrabold tracking-tight">
+                {NAV_ITEMS.find((x) => x.id === nav)?.label}
+              </h1>
+              <p className="mt-0.5 text-sm text-white/50">
+                {navCollapsed ? "按左键返回左侧导航 · OK 播放/确认 · 返回键退出" : "向右移动进入内容并自动隐藏左侧栏 · OK 确认"}
+              </p>
+            </div>
           </div>
           <div className="flex items-center gap-3">
             <button
@@ -546,7 +615,7 @@ export function TvApp({
               ))}
             </div>
 
-            {webLoading && webVideos[currentWebSite].length === 0 ? (
+            {webLoading[currentWebSite] && webVideos[currentWebSite].length === 0 ? (
               <div className="flex h-64 items-center justify-center"><Spinner /></div>
             ) : webVideos[currentWebSite].length === 0 ? (
               <div className="rounded-3xl bg-white/5 p-10 text-center">
@@ -609,10 +678,10 @@ export function TvApp({
                   <div className="flex justify-center pt-2">
                     <button
                       onClick={() => void loadWeb(currentWebSite, webChannel[currentWebSite], false)}
-                      disabled={webLoading}
+                      disabled={webLoading[currentWebSite]}
                       className="rounded-2xl bg-white/15 px-8 py-3 text-base font-semibold disabled:opacity-50"
                     >
-                      {webLoading ? "加载中..." : "加载更多"}
+                      {webLoading[currentWebSite] ? "加载中..." : "加载更多"}
                     </button>
                   </div>
                 )}

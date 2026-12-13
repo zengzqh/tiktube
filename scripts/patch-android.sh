@@ -11,7 +11,7 @@ cp native/MainActivity.java native/DesktopPages.java native/VlessProxy.java "$PK
 ASSETS="android/app/src/main/assets"
 mkdir -p "$ASSETS"
 cp native/youtube-rate.js "$ASSETS/"
-npx esbuild src/web/capture.ts --bundle --minify --target=chrome89 --outfile="$ASSETS/desktop.js"
+npx esbuild src/web/capture.ts --bundle --minify --target=es2015 --outfile="$ASSETS/desktop.js"
 echo "✔ MainActivity 已替换（禁用磁盘缓存）"
 
 MANIFEST="android/app/src/main/AndroidManifest.xml"

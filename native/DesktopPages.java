@@ -140,6 +140,12 @@ public class DesktopPages extends Plugin {
                 public boolean shouldOverrideUrlLoading(WebView w, WebResourceRequest req) {
                     return !allowed(req.getUrl()) || !host.equals(req.getUrl().getEncodedAuthority());
                 }
+                @SuppressWarnings("deprecation")
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView w, String dest) {
+                    Uri uri = Uri.parse(dest);
+                    return !allowed(uri) || !host.equals(uri.getEncodedAuthority());
+                }
                 @Override
                 public void onPageStarted(WebView w, String dest, Bitmap icon) {
                     Uri uri = Uri.parse(dest);

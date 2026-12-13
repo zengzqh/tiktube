@@ -74,10 +74,37 @@ function check(signal?: AbortSignal) {
   if (signal?.aborted) throw new Error("cancelled");
 }
 
-async function request(site: Site, url: string, signal?: AbortSignal, body?: object, timeoutMs = 5500) {
+const MOBILE_SAFARI_UA =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1";
+
+function randomHex(len: number): string {
+  let out = "";
+  const hex = "0123456789abcdef";
+  for (let i = 0; i < len; i++) out += hex[(Math.random() * 16) | 0];
+  return out;
+}
+
+const GUEST_BILI_COOKIE = `buvid3=${randomHex(8)}-${randomHex(4)}-4${randomHex(3)}-8${randomHex(3)}-${randomHex(12)}infoc; b_nut=${Math.floor(Date.now() / 1000)}`;
+const GUEST_KS_COOKIE = `did=web_${randomHex(32)}; kpf=PC_WEB; kpn=KUAISHOU_VISION`;
+
+async function request(
+  site: Site,
+  url: string,
+  signal?: AbortSignal,
+  body?: object,
+  timeoutMs = 6500,
+  extraHeaders?: Record<string, string>
+) {
   check(signal);
   const origin = ORIGIN[site];
-  const headers = { Referer: `${origin}/`, Origin: origin, ...(body ? { "Content-Type": "application/json" } : {}) };
+  const siteCookie = site === "bili" ? GUEST_BILI_COOKIE : site === "kuaishou" ? GUEST_KS_COOKIE : undefined;
+  const headers: Record<string, string> = {
+    Referer: `${origin}/`,
+    Origin: origin,
+    ...(siteCookie ? { Cookie: siteCookie } : {}),
+    ...(body ? { "Content-Type": "application/json" } : {}),
+    ...extraHeaders,
+  };
   const res = await requestRaw({ url, method: body ? "POST" : "GET", headers, body, timeoutMs, directOnly: true });
   check(signal);
   if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
@@ -128,7 +155,14 @@ async function webCatalog(site: Site, channel: Channel, query: string, page: num
   if (site === "douyin") {
     const path = term ? `search/item/?${dyParams}&search_channel=aweme_video_web&keyword=${q}&offset=${(page - 1) * 18}`
       : `tab/feed/?${dyParams}&channel_id=0&max_cursor=${Number(cursor) || 0}`;
-    data = JSON.parse(await request(site, `${ORIGIN.douyin}/aweme/v1/web/${path}&count=18`, signal));
+    try {
+      data = JSON.parse(await request(site, `${ORIGIN.douyin}/aweme/v1/web/${path}&count=18`, signal));
+    } catch {
+      data = null;
+    }
+    if (!term && !parsePayload(site, data).length) {
+      data = JSON.parse(await request(site, `${ORIGIN.douyin}/aweme/v1/web/channel/feed/?${dyParams}&tag_id=300201&count=18`, signal));
+    }
   } else if (site === "kuaishou") {
     data = await ksQuery(signal, term, cursor);
   } else {
@@ -136,11 +170,17 @@ async function webCatalog(site: Site, channel: Channel, query: string, page: num
       : !query && channel.name === "热门" ? `popular?pn=${page}&ps=20`
       : term ? `search/type?search_type=video&keyword=${q}&page=${page}`
       : `index/top/feed/rcmd?fresh_idx=${page}&ps=20&feed_version=V8`;
-    data = JSON.parse(await request(site, `${biliApi}/web-interface/${path}`, signal));
-    if (!query && channel.rid && page === 1 && !data?.data?.archives?.length) {
-      data = JSON.parse(await request(site, `${biliApi}/web-interface/ranking/v2?rid=${channel.rid}&type=all`, signal));
+    try {
+      data = JSON.parse(await request(site, `${biliApi}/web-interface/${path}`, signal));
+    } catch {
+      data = null;
     }
-    if (!term && !data?.data?.item?.length && !data?.data?.list?.length) {
+    if (!query && channel.rid && page === 1 && !data?.data?.archives?.length) {
+      try {
+        data = JSON.parse(await request(site, `${biliApi}/web-interface/ranking/v2?rid=${channel.rid}&type=all`, signal));
+      } catch { /* fall through */ }
+    }
+    if (!term && !data?.data?.item?.length && !data?.data?.list?.length && !data?.data?.archives?.length) {
       data = JSON.parse(await request(site, `${biliApi}/web-interface/popular?pn=${page}&ps=20`, signal));
     }
   }
@@ -215,21 +255,29 @@ async function biliVideo(video: Video, signal: AbortSignal): Promise<Video | und
     info = parsePayload("bili", details, video.id)[0] || video;
   }
   if (!info.cid) return;
-  const url = `${biliApi}/player/playurl?bvid=${info.id}&cid=${info.cid}&qn=64&fnver=0&fourk=0`;
-  // Muxed MP4 and DASH support varies by video; neither format should wait for
-  // the other's full timeout before it can become playable.
-  return new Promise<Video>((resolve, reject) => {
-    let failed = 0;
-    for (const flag of [1, 16]) {
-      const task = async () => {
-        const response = JSON.parse(await request("bili", `${url}&fnval=${flag}`, signal));
-        const sources = biliSources(response);
-        if (!sources.length) throw new Error("No playable format");
-        return { ...info, sources };
-      };
-      task().then(resolve, () => { if (++failed === 2) reject(new Error("No public Bilibili format")); });
-    }
-  });
+  const base = `${biliApi}/player/playurl?bvid=${info.id}&cid=${info.cid}&qn=64&fnver=0&fourk=0`;
+  const fetchFormat = async (extraQuery: string): Promise<Video> => {
+    const response = JSON.parse(await request("bili", `${base}&${extraQuery}`, signal));
+    const sources = biliSources(response);
+    if (!sources.length) throw new Error("No playable format");
+    return { ...info, sources };
+  };
+  // Android 6.0 / TV <video> plays muxed MP4 natively, whereas raw DASH .m4s fails without MSE.
+  // Try both muxed MP4 endpoints (desktop fnval=1 & guest html5) first; fall back to DASH only if needed.
+  try {
+    return await new Promise<Video>((resolve, reject) => {
+      let failed = 0;
+      const mp4Queries = ["fnval=1", "fnval=1&platform=html5&high_quality=1"];
+      for (const q of mp4Queries) {
+        fetchFormat(q).then(resolve, () => {
+          if (++failed === mp4Queries.length) reject(new Error("No muxed MP4"));
+        });
+      }
+    });
+  } catch {
+    check(signal);
+    return fetchFormat("fnval=16");
+  }
 }
 
 /** Saved cards contain no signed links; look up a fresh public stream by ID each time. */
@@ -262,6 +310,20 @@ async function resolveFreshVideo(site: Site, video: Video, signal: AbortSignal):
     if (!detail?.sources?.length) throw new Error("No API stream");
     return mergeVideos([detail], [video])[0];
   };
+  const ssr = async () => {
+    const targetUrl = site === "douyin" ? `https://www.iesdouyin.com/share/video/${id}/` : url;
+    const html = await request(
+      site,
+      targetUrl,
+      signal,
+      undefined,
+      6500,
+      site === "douyin" ? { "User-Agent": MOBILE_SAFARI_UA, Referer: "https://www.iesdouyin.com/", Origin: "https://www.iesdouyin.com" } : undefined
+    );
+    const match = parseDesktopHtml(site, html, id).find((v) => v.sources?.length);
+    if (!match) throw new Error("No SSR stream");
+    return mergeVideos([match], [video])[0];
+  };
   const desktop = async () => {
     const result = await renderPage(site, url, signal, 1, id);
     const match = result.videos.find((v) => v.id === id && v.sources?.length);
@@ -269,21 +331,19 @@ async function resolveFreshVideo(site: Site, video: Video, signal: AbortSignal):
     return mergeVideos([match], [video])[0];
   };
   if (isNative && site !== "bili") {
-    // The unsigned guest API may be rejected. Start the real desktop page immediately,
-    // rather than waiting through API + HTML timeouts before attempting page execution.
+    // Race API, SSR HTML (_ROUTER_DATA / __APOLLO_STATE__), and DesktopPages WebView concurrently.
     return new Promise<Video>((resolve, reject) => {
+      const tasks = [api(), ssr(), desktop()];
       let failed = 0;
-      for (const task of [api(), desktop()]) task.then(resolve, () => {
-        if (++failed === 2) reject(new Error("No playable public stream"));
-      });
+      for (const task of tasks) {
+        task.then(resolve, () => {
+          if (++failed === tasks.length) reject(new Error("No playable public stream"));
+        });
+      }
     });
   }
   try { return await api(); } catch { check(signal); }
-  try {
-    const html = await request(site, url, signal);
-    const match = parseDesktopHtml(site, html, id).find((v) => v.sources?.length);
-    if (match) return mergeVideos([match], [video])[0];
-  } catch { check(signal); }
+  try { return await ssr(); } catch { check(signal); }
   return desktop();
 }
 

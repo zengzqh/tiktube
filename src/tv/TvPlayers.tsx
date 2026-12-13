@@ -531,6 +531,7 @@ export function TvShortPlayer({
   const [webResolved, setWebResolved] = useState<Video | null>(null);
   const [srcIdx, setSrcIdx] = useState(0);
   const [embedFallback, setEmbedFallback] = useState(false);
+  const [streamError, setStreamError] = useState(false);
   const [loading, setLoading] = useState(false);
   const [timeState, setTimeState] = useState({ cur: 0, dur: 0 });
 
@@ -542,10 +543,15 @@ export function TvShortPlayer({
   }, [current, p.ttSpeed, p.douyinSpeed, p.kuaishouSpeed]);
 
   useEffect(() => {
+    setReloadNonce(0);
+  }, [idx]);
+
+  useEffect(() => {
     if (!current) return;
     setPaused(false);
     setSrcIdx(0);
     setEmbedFallback(false);
+    setStreamError(false);
     setTtResolved(null);
     setWebResolved(null);
     setTimeState({ cur: 0, dur: 0 });
@@ -553,7 +559,7 @@ export function TvShortPlayer({
 
     if (current.site === "tt") {
       const v = current.video;
-      const cached = getCachedDirectVideo(v.id);
+      const cached = reloadNonce === 0 ? getCachedDirectVideo(v.id) : undefined;
       if (cached?.play) {
         setTtResolved(cached);
         return () => ctl.abort();
@@ -561,8 +567,15 @@ export function TvShortPlayer({
       if (!v.play || reloadNonce > 0) {
         setLoading(true);
         ttDesktopVideo(v.author, v.id, reloadNonce > 0)
-          .then((res) => { if (!ctl.signal.aborted && res) setTtResolved(res); })
-          .catch(() => {})
+          .then((res) => {
+            if (!ctl.signal.aborted) {
+              if (res) setTtResolved(res);
+              else if (reloadNonce > 0) setEmbedFallback(true);
+            }
+          })
+          .catch(() => {
+            if (!ctl.signal.aborted && reloadNonce > 0) setEmbedFallback(true);
+          })
           .finally(() => { if (!ctl.signal.aborted) setLoading(false); });
       }
     } else {
@@ -570,8 +583,15 @@ export function TvShortPlayer({
       if (!v.sources?.length || reloadNonce > 0) {
         setLoading(true);
         resolveVideo(current.site, v, ctl.signal, reloadNonce > 0)
-          .then((res) => { if (!ctl.signal.aborted) setWebResolved(res); })
-          .catch(() => {})
+          .then((res) => {
+            if (!ctl.signal.aborted) {
+              if (res?.sources?.length) setWebResolved(res);
+              else setStreamError(true);
+            }
+          })
+          .catch(() => {
+            if (!ctl.signal.aborted) setStreamError(true);
+          })
           .finally(() => { if (!ctl.signal.aborted) setLoading(false); });
       }
     }
@@ -711,7 +731,7 @@ export function TvShortPlayer({
             allow="autoplay; fullscreen"
             className="aspect-[9/16] h-full max-h-screen border-0 bg-black shadow-2xl"
           />
-        ) : streamUrl ? (
+        ) : streamUrl && !streamError ? (
           <video
             key={`${current.site}-${current.video.id}-${streamUrl}`}
             ref={videoRef}
@@ -725,14 +745,49 @@ export function TvShortPlayer({
             onPause={() => setPaused(true)}
             onTimeUpdate={(e) => setTimeState({ cur: e.currentTarget.currentTime, dur: e.currentTarget.duration || 0 })}
             onError={() => {
-              if (current.site !== "tt" && webItem?.sources && srcIdx + 1 < webItem.sources.length) {
-                setSrcIdx((n) => n + 1);
-              } else if (current.site === "tt" && !embedFallback) {
-                setEmbedFallback(true);
+              if (current.site !== "tt") {
+                if (webItem?.sources && srcIdx + 1 < webItem.sources.length) {
+                  setSrcIdx((n) => n + 1);
+                } else if (reloadNonce === 0) {
+                  setReloadNonce(1);
+                } else {
+                  setStreamError(true);
+                }
+              } else {
+                if (reloadNonce === 0) {
+                  setReloadNonce(1);
+                } else if (!embedFallback) {
+                  setEmbedFallback(true);
+                }
               }
             }}
             className="h-full max-h-screen max-w-full bg-black object-contain shadow-2xl"
           />
+        ) : streamError ? (
+          <div className="flex flex-col items-center gap-4 text-center text-white">
+            <p className="text-xl font-semibold">暂未获取到可播放的公开视频流</p>
+            <p className="text-sm text-white/60">可按重载或切换下一条视频重试</p>
+            <div className="flex gap-3">
+              <button
+                data-tv-autofocus=""
+                onClick={() => { setStreamError(false); setReloadNonce((n) => n + 1); }}
+                className="rounded-2xl bg-white/20 px-5 py-3 text-base font-medium"
+              >
+                重试解析
+              </button>
+              {idx < entries.length - 1 && (
+                <button
+                  onClick={() => stepVideo(1)}
+                  className="rounded-2xl bg-rose-500 px-5 py-3 text-base font-medium"
+                >
+                  下一条
+                </button>
+              )}
+              <button onClick={goBack} className="rounded-2xl bg-white/10 px-5 py-3 text-base">
+                返回
+              </button>
+            </div>
+          </div>
         ) : (
           <div className="flex flex-col items-center gap-3 text-white/75">
             {cover && <Img src={cover} className="h-80 rounded-2xl object-cover opacity-60" />}

@@ -62,7 +62,9 @@ function capture(site: Site, page: DesktopWindow) {
       seen.add(value);
       collect(value);
     }
-    for (const script of document.querySelectorAll("script#RENDER_DATA,script#__NEXT_DATA__")) {
+    const scripts = Array.prototype.slice.call(document.querySelectorAll("script#RENDER_DATA,script#__NEXT_DATA__"));
+    for (let i = 0; i < scripts.length; i++) {
+      const script = scripts[i];
       if (seen.has(script)) continue;
       seen.add(script);
       try { json(decodeURIComponent(script.textContent || "")); } catch { json(script.textContent || ""); }

@@ -43,6 +43,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.GZIPInputStream;
 
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
@@ -188,18 +189,36 @@ public final class VlessProxy {
         }
     }
 
+    private static final String[] DOMESTIC_DIRECT_SUFFIXES = new String[]{
+            "bilibili.com", "bilivideo.com", "bilivideo.cn", "hdslb.com", "biliapi.net", "biliapi.com", "acgvideo.com",
+            "douyin.com", "douyinvod.com", "douyinpic.com", "iesdouyin.com", "byteimg.com", "bytedance.com", "snssdk.com", "amemv.com",
+            "kuaishou.com", "kwai.com", "kwaicdn.com", "kwaivideo.com", "yximgs.com", "gifshow.com", "eckwai.com"
+    };
+
+    public static boolean isDomesticDirectHost(String host) {
+        if (host == null || host.isEmpty()) return false;
+        String h = host.toLowerCase(Locale.ROOT);
+        for (String suf : DOMESTIC_DIRECT_SUFFIXES) {
+            if (h.equals(suf) || h.endsWith("." + suf)) return true;
+        }
+        return false;
+    }
+
     private static void applyWebViewProxy(Context ctx, int port) {
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
                 if (port > 0) {
-                    ProxyConfig cfg = new ProxyConfig.Builder()
+                    ProxyConfig.Builder builder = new ProxyConfig.Builder()
                             .addProxyRule("127.0.0.1:" + port)
                             .addBypassRule("127.0.0.1")
                             .addBypassRule("localhost")
                             .addBypassRule("192.168.*")
-                            .addBypassRule("10.*")
-                            .build();
-                    ProxyController.getInstance().setProxyOverride(cfg, Runnable::run, () -> {});
+                            .addBypassRule("10.*");
+                    for (String suf : DOMESTIC_DIRECT_SUFFIXES) {
+                        builder.addBypassRule(suf);
+                        builder.addBypassRule("*." + suf);
+                    }
+                    ProxyController.getInstance().setProxyOverride(builder.build(), Runnable::run, () -> {});
                 } else {
                     ProxyController.getInstance().clearProxyOverride(Runnable::run, () -> {});
                 }
@@ -216,11 +235,15 @@ public final class VlessProxy {
         try {
             if (port > 0) {
                 String ps = String.valueOf(port);
+                StringBuilder nonProxy = new StringBuilder("localhost|127.0.0.1|192.168.*|10.*");
+                for (String suf : DOMESTIC_DIRECT_SUFFIXES) {
+                    nonProxy.append('|').append(suf).append("|*.").append(suf);
+                }
                 System.setProperty("http.proxyHost", "127.0.0.1");
                 System.setProperty("http.proxyPort", ps);
                 System.setProperty("https.proxyHost", "127.0.0.1");
                 System.setProperty("https.proxyPort", ps);
-                System.setProperty("http.nonProxyHosts", "localhost|127.0.0.1|192.168.*|10.*");
+                System.setProperty("http.nonProxyHosts", nonProxy.toString());
             } else {
                 System.clearProperty("http.proxyHost");
                 System.clearProperty("http.proxyPort");
@@ -297,13 +320,13 @@ public final class VlessProxy {
             if (!"http".equals(proto) && !"https".equals(proto)) {
                 throw new IOException("unsupported scheme");
             }
-            Proxy proxy = useProxy ? getJavaProxy() : Proxy.NO_PROXY;
+            Proxy proxy = (useProxy && !isDomesticDirectHost(url.getHost())) ? getJavaProxy() : Proxy.NO_PROXY;
             conn = (HttpURLConnection) url.openConnection(proxy);
             conn.setInstanceFollowRedirects(true);
-            conn.setConnectTimeout(Math.min(timeoutMs, 6000));
+            conn.setConnectTimeout(Math.min(Math.max(timeoutMs, 4000), 8000));
             conn.setReadTimeout(timeoutMs);
             conn.setRequestMethod(method != null && !method.isEmpty() ? method : "GET");
-            conn.setRequestProperty("Accept-Encoding", "identity");
+            conn.setRequestProperty("Accept-Encoding", "gzip");
 
             if (headersJson != null && !headersJson.isEmpty()) {
                 JSONObject hj = new JSONObject(headersJson);
@@ -325,7 +348,16 @@ public final class VlessProxy {
                 }
             }
             int status = conn.getResponseCode();
-            InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            InputStream rawIs = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            String enc = conn.getContentEncoding();
+            InputStream is = rawIs;
+            if (rawIs != null && enc != null && enc.toLowerCase(Locale.ROOT).contains("gzip")) {
+                try {
+                    is = new GZIPInputStream(rawIs);
+                } catch (Exception ignored) {
+                    is = rawIs;
+                }
+            }
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             if (is != null) {
                 byte[] buf = new byte[8192];
