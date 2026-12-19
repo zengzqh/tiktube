@@ -206,9 +206,13 @@ export function transformCssForAndroid6(rawCss: string): string {
   vars.set("--color-white", "#ffffff");
   vars.set("--color-black", "#000000");
 
-  // 2) Unwrap @layer & strip @property / @layer statements
+  // 2) Unwrap @layer & strip @property / modern-only @supports color(lab/oklch/oklab) blocks
   root.walkAtRules((at) => {
     if (at.name === "property") {
+      at.remove();
+      return;
+    }
+    if (at.name === "supports" && /color:\s*(?:lab|oklch|oklab)\(/i.test(at.params)) {
       at.remove();
       return;
     }
@@ -221,9 +225,8 @@ export function transformCssForAndroid6(rawCss: string): string {
     }
   });
 
-  // Collect custom properties from top-level :root / :host (skip @supports color:lab overrides)
+  // Collect custom properties from top-level :root / :host
   root.walkRules((rule) => {
-    if (rule.parent?.type === "atrule" && (rule.parent as postcss.AtRule).name === "supports") return;
     if (rule.selector.includes(":root") || rule.selector.includes(":host")) {
       rule.walkDecls((decl) => {
         if (decl.prop.startsWith("--")) {
@@ -233,15 +236,77 @@ export function transformCssForAndroid6(rawCss: string): string {
     }
   });
 
-  // 3) Rewrite modern CSS selectors, color-mix, and logical properties
+  const resolveCssVars = (val: string): string => {
+    let out = val;
+    for (let pass = 0; pass < 4 && out.includes("var("); pass++) {
+      let changed = false;
+      let next = "";
+      let i = 0;
+      while (i < out.length) {
+        if (out.startsWith("var(", i)) {
+          let depth = 0;
+          let end = -1;
+          for (let j = i + 4; j < out.length; j++) {
+            if (out[j] === "(") depth++;
+            else if (out[j] === ")") {
+              if (depth === 0) { end = j; break; }
+              depth--;
+            }
+          }
+          if (end > 0) {
+            const inner = out.slice(i + 4, end).trim();
+            const comma = splitTopLevelCommas(inner);
+            const name = comma[0];
+            const fallback = comma.length > 1 ? comma.slice(1).join(",") : undefined;
+            const resolved = vars.get(name) ?? fallback;
+            if (resolved !== undefined && resolved !== "") {
+              next += resolved;
+              i = end + 1;
+              changed = true;
+              continue;
+            }
+          }
+        }
+        next += out[i++];
+      }
+      out = next;
+      if (!changed) break;
+    }
+    // Simplify Tailwind v4 spacing math like calc(0.25rem * 4) -> 1rem
+    out = out.replace(/calc\(\s*(-?[\d.]+)(rem|px|em|%)\s*\*\s*(-?[\d.]+)\s*\)/g, (_, a, unit, b) => {
+      const n = Number((parseFloat(a) * parseFloat(b)).toFixed(4));
+      return `${n}${unit}`;
+    });
+    out = out.replace(/calc\(\s*(-?[\d.]+)\s*\*\s*(-?[\d.]+)(rem|px|em|%)\s*\)/g, (_, a, b, unit) => {
+      const n = Number((parseFloat(a) * parseFloat(b)).toFixed(4));
+      return `${n}${unit}`;
+    });
+    return out;
+  };
+
+  // 3) Rewrite modern CSS selectors, color-mix, var(--*), and logical properties
   root.walkRules((rule) => {
     rule.selector = simplifySelector(rule.selector);
   });
 
   root.walkDecls((decl) => {
+    if (decl.prop === "--tw-gradient-position") {
+      decl.value = decl.value.replace(/\s+in\s+(?:oklab|oklch|lab|lch|srgb|hsl)\b/gi, "");
+    }
+    if (decl.prop.startsWith("--") && !decl.prop.startsWith("--tw-")) return;
     if (decl.value.includes("color-mix(")) {
       decl.value = resolveColorMix(decl.value, vars);
     }
+    if (decl.value.includes("var(")) {
+      decl.value = resolveCssVars(decl.value);
+    }
+    if (decl.value.includes("color-mix(")) {
+      decl.value = resolveColorMix(decl.value, vars);
+    }
+    if (decl.value.includes("env(")) {
+      decl.value = decl.value.replace(/env\(\s*[^,)]+(?:,\s*([^)]+))?\)/g, (_, fb) => fb || "0px");
+    }
+    if (decl.prop.startsWith("--")) return;
 
     const p = decl.prop;
     const v = decl.value;
@@ -299,6 +364,14 @@ export function transformCssForAndroid6(rawCss: string): string {
       );
     } else if (p === "scale") {
       decl.replaceWith(postcss.decl({ prop: "transform", value: `scale(${v})` }));
+    }
+  });
+
+  // Unwrap @supports (color: color-mix(...)) once its inner values have been converted to rgba()
+  root.walkAtRules("supports", (at) => {
+    if (/color-mix\(/i.test(at.params)) {
+      if (at.nodes && at.nodes.length > 0) at.replaceWith(at.nodes);
+      else at.remove();
     }
   });
 

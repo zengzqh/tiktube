@@ -10,6 +10,145 @@
     g.globalThis = window;
   }
 
+  // Flag ancient WebViews missing CSS Grid / Gap / aspect-ratio so fallback layout rules always apply
+  try {
+    const docEl = document.documentElement;
+    const cssApi = typeof CSS !== "undefined" && typeof CSS.supports === "function";
+    const supportsModernLayout =
+      cssApi &&
+      CSS.supports("display", "grid") &&
+      CSS.supports("aspect-ratio", "1 / 1") &&
+      CSS.supports("gap", "1px");
+    if (!supportsModernLayout && docEl && docEl.classList) {
+      docEl.classList.add("tv-legacy");
+    }
+  } catch {
+    try {
+      document.documentElement.classList.add("tv-legacy");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // Chrome 45+ Object.assign
+  if (typeof Object.assign !== "function") {
+    Object.assign = function (target: any) {
+      if (target == null) throw new TypeError("Cannot convert undefined or null to object");
+      const to = Object(target);
+      for (let i = 1; i < arguments.length; i++) {
+        const nextSource = arguments[i];
+        if (nextSource != null) {
+          for (const nextKey in nextSource) {
+            if (Object.prototype.hasOwnProperty.call(nextSource, nextKey)) {
+              to[nextKey] = nextSource[nextKey];
+            }
+          }
+        }
+      }
+      return to;
+    };
+  }
+
+  // Chrome 45+ Array.from
+  if (typeof Array.from !== "function") {
+    Array.from = function (arrayLike: any, mapFn?: (v: any, k: number) => any, thisArg?: any) {
+      const out: any[] = [];
+      if (arrayLike == null) return out;
+      if (typeof Symbol !== "undefined" && arrayLike[Symbol.iterator]) {
+        let idx = 0;
+        for (const item of arrayLike) {
+          out.push(mapFn ? mapFn.call(thisArg, item, idx++) : item);
+        }
+        return out;
+      }
+      const len = arrayLike.length >>> 0;
+      for (let i = 0; i < len; i++) {
+        out.push(mapFn ? mapFn.call(thisArg, arrayLike[i], i) : arrayLike[i]);
+      }
+      return out;
+    };
+  }
+
+  // Chrome 45+ Array.prototype.fill / find / findIndex
+  if (!Array.prototype.fill) {
+    Array.prototype.fill = function (value: any, start?: number, end?: number) {
+      const o = Object(this);
+      const len = o.length >>> 0;
+      const relStart = (start ?? 0) >> 0;
+      let k = relStart < 0 ? Math.max(len + relStart, 0) : Math.min(relStart, len);
+      const relEnd = end === undefined ? len : end >> 0;
+      const finalEnd = relEnd < 0 ? Math.max(len + relEnd, 0) : Math.min(relEnd, len);
+      while (k < finalEnd) {
+        o[k] = value;
+        k++;
+      }
+      return o;
+    };
+  }
+
+  if (!Array.prototype.find) {
+    Array.prototype.find = function (predicate: any, thisArg?: any) {
+      const o = Object(this);
+      const len = o.length >>> 0;
+      for (let i = 0; i < len; i++) {
+        const val = o[i];
+        if (predicate.call(thisArg, val, i, o)) return val;
+      }
+      return undefined;
+    };
+  }
+
+  if (!Array.prototype.findIndex) {
+    Array.prototype.findIndex = function (predicate: any, thisArg?: any) {
+      const o = Object(this);
+      const len = o.length >>> 0;
+      for (let i = 0; i < len; i++) {
+        if (predicate.call(thisArg, o[i], i, o)) return i;
+      }
+      return -1;
+    };
+  }
+
+  // Chrome 57+ String.prototype.padStart / padEnd (used by tiktokSign, formatClock, formatWebDuration)
+  if (!String.prototype.padStart) {
+    String.prototype.padStart = function (targetLength: number, padString?: string) {
+      const str = String(this);
+      const len = targetLength >> 0;
+      if (str.length >= len) return str;
+      const pad = padString !== undefined ? String(padString) : " ";
+      if (!pad) return str;
+      const need = len - str.length;
+      let prefix = "";
+      while (prefix.length < need) prefix += pad;
+      return prefix.slice(0, need) + str;
+    };
+  }
+
+  if (!String.prototype.padEnd) {
+    String.prototype.padEnd = function (targetLength: number, padString?: string) {
+      const str = String(this);
+      const len = targetLength >> 0;
+      if (str.length >= len) return str;
+      const pad = padString !== undefined ? String(padString) : " ";
+      if (!pad) return str;
+      const need = len - str.length;
+      let suffix = "";
+      while (suffix.length < need) suffix += pad;
+      return str + suffix.slice(0, need);
+    };
+  }
+
+  if (!(String.prototype as any).trimStart) {
+    (String.prototype as any).trimStart = function () {
+      return String(this).replace(/^\s+/, "");
+    };
+  }
+  if (!(String.prototype as any).trimEnd) {
+    (String.prototype as any).trimEnd = function () {
+      return String(this).replace(/\s+$/, "");
+    };
+  }
+
   if (typeof g.queueMicrotask !== "function") {
     g.queueMicrotask = function (cb: () => void) {
       Promise.resolve().then(cb);

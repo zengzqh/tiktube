@@ -1,10 +1,13 @@
 package com.liteview.app;
 
 import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -16,6 +19,8 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.TextView;
+import android.widget.VideoView;
 
 import com.getcapacitor.BridgeActivity;
 
@@ -104,6 +109,10 @@ public class MainActivity extends BridgeActivity {
     private volatile int streamPort = 0;
     private final ExecutorService streamPool = Executors.newCachedThreadPool();
     private final VlessProxy vlessProxy = new VlessProxy();
+    private FrameLayout nativeVideoOverlay = null;
+    private VideoView nativeVideoView = null;
+    private TextView nativeVideoHud = null;
+    private Runnable nativeOsdHideTask = null;
 
     private static final class ResolvedStream {
         final List<String> urls;
@@ -201,6 +210,29 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (nativeVideoOverlay != null && event != null) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                int kc = event.getKeyCode();
+                if (kc == KeyEvent.KEYCODE_BACK || kc == KeyEvent.KEYCODE_ESCAPE) {
+                    closeNativeVideoPlayer();
+                    return true;
+                }
+                if (kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER
+                        || kc == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || kc == KeyEvent.KEYCODE_SPACE) {
+                    toggleNativeVideoPause();
+                    return true;
+                }
+                if (kc == KeyEvent.KEYCODE_DPAD_LEFT || kc == KeyEvent.KEYCODE_MEDIA_REWIND) {
+                    seekNativeVideoBy(-10000);
+                    return true;
+                }
+                if (kc == KeyEvent.KEYCODE_DPAD_RIGHT || kc == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
+                    seekNativeVideoBy(10000);
+                    return true;
+                }
+            }
+            return true;
+        }
         if (event != null) {
             if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER) {
                 KeyEvent enter = new KeyEvent(
@@ -260,6 +292,10 @@ public class MainActivity extends BridgeActivity {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
+        if (nativeVideoOverlay != null) {
+            closeNativeVideoPlayer();
+            return;
+        }
         try {
             final WebView w = getBridge() != null ? getBridge().getWebView() : null;
             if (w != null) {
@@ -556,7 +592,8 @@ public class MainActivity extends BridgeActivity {
                 return;
             }
 
-            String statusLine = upstream.status == 206
+            boolean sendPartial = upstream.status == 206 && clientRange != null && !clientRange.isEmpty();
+            String statusLine = sendPartial
                     ? "HTTP/1.1 206 Partial Content\r\n"
                     : "HTTP/1.1 200 OK\r\n";
             StringBuilder respHeaders = new StringBuilder(256);
@@ -564,10 +601,18 @@ public class MainActivity extends BridgeActivity {
             boolean audio = desktop && "1".equals(uri.getQueryParameter("audio"));
             respHeaders.append("Content-Type: ").append(audio ? "audio/mp4" : upstream.contentType).append("\r\n");
             respHeaders.append("Accept-Ranges: bytes\r\n");
-            if (upstream.contentLength != null && !upstream.contentLength.isEmpty()) {
-                respHeaders.append("Content-Length: ").append(upstream.contentLength).append("\r\n");
+            String effectiveLen = upstream.contentLength;
+            if (!sendPartial && upstream.status == 206 && upstream.contentRange != null) {
+                int slash = upstream.contentRange.lastIndexOf('/');
+                if (slash > 0) {
+                    String totalStr = upstream.contentRange.substring(slash + 1).trim();
+                    if (!totalStr.isEmpty() && !"*".equals(totalStr)) effectiveLen = totalStr;
+                }
             }
-            if (upstream.status == 206 && upstream.contentRange != null && !upstream.contentRange.isEmpty()) {
+            if (effectiveLen != null && !effectiveLen.isEmpty()) {
+                respHeaders.append("Content-Length: ").append(effectiveLen).append("\r\n");
+            }
+            if (sendPartial && upstream.contentRange != null && !upstream.contentRange.isEmpty()) {
                 respHeaders.append("Content-Range: ").append(upstream.contentRange).append("\r\n");
             }
             respHeaders.append("Access-Control-Allow-Origin: ").append(desktop ? getBridge().getLocalUrl() : "*").append("\r\n");
@@ -1526,6 +1571,156 @@ public class MainActivity extends BridgeActivity {
         public void exitApp() {
             mainHandler.post(() -> finish());
         }
+
+        @JavascriptInterface
+        public void playNativeVideo(final String streamUrl, final String title) {
+            if (streamUrl == null || !streamUrl.startsWith("http://127.0.0.1:")) return;
+            mainHandler.post(() -> openNativeVideoPlayer(streamUrl, title != null ? title : ""));
+        }
+
+        @JavascriptInterface
+        public void closeNativeVideo() {
+            mainHandler.post(() -> closeNativeVideoPlayer());
+        }
+    }
+
+    private void openNativeVideoPlayer(final String streamUrl, final String title) {
+        closeNativeVideoPlayer();
+        try {
+            ViewGroup root = findViewById(android.R.id.content);
+            if (root == null) return;
+
+            final FrameLayout overlay = new FrameLayout(this);
+            overlay.setBackgroundColor(Color.BLACK);
+            overlay.setClickable(true);
+            overlay.setFocusable(true);
+            overlay.setFocusableInTouchMode(true);
+
+            final VideoView vv = new VideoView(this);
+            FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
+            );
+            overlay.addView(vv, vlp);
+
+            final TextView hud = new TextView(this);
+            hud.setTextColor(Color.WHITE);
+            hud.setTextSize(16f);
+            hud.setBackgroundColor(0x99000000);
+            hud.setPadding(28, 16, 28, 16);
+            hud.setText((title.isEmpty() ? "原生硬件播放" : title) + "\nOK 暂停/播放 · 左右 ±10s · 返回键退出");
+            FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
+            );
+            hlp.bottomMargin = 36;
+            overlay.addView(hud, hlp);
+
+            root.addView(overlay, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+            overlay.requestFocus();
+
+            nativeVideoOverlay = overlay;
+            nativeVideoView = vv;
+            nativeVideoHud = hud;
+
+            vv.setOnPreparedListener(mp -> {
+                try {
+                    mp.setLooping(true);
+                } catch (Exception ignored) {
+                }
+                vv.start();
+                showNativeHudTemp(null);
+            });
+            vv.setOnErrorListener((mp, what, extra) -> {
+                closeNativeVideoPlayer();
+                try {
+                    WebView main = getBridge().getWebView();
+                    if (main != null) {
+                        main.evaluateJavascript("window.__onLiteNativePlayerError && window.__onLiteNativePlayerError();", null);
+                    }
+                } catch (Exception ignored) {
+                }
+                return true;
+            });
+            vv.setVideoURI(Uri.parse(streamUrl));
+            vv.start();
+        } catch (Exception ignored) {
+            closeNativeVideoPlayer();
+        }
+    }
+
+    private void showNativeHudTemp(String msg) {
+        if (nativeVideoHud == null) return;
+        if (msg != null) nativeVideoHud.setText(msg);
+        nativeVideoHud.setVisibility(View.VISIBLE);
+        if (nativeOsdHideTask != null) mainHandler.removeCallbacks(nativeOsdHideTask);
+        nativeOsdHideTask = () -> {
+            if (nativeVideoHud != null) nativeVideoHud.setVisibility(View.GONE);
+        };
+        mainHandler.postDelayed(nativeOsdHideTask, 3200);
+    }
+
+    private void toggleNativeVideoPause() {
+        if (nativeVideoView == null) return;
+        try {
+            if (nativeVideoView.isPlaying()) {
+                nativeVideoView.pause();
+                showNativeHudTemp("已暂停 · 按 OK 继续");
+            } else {
+                nativeVideoView.start();
+                showNativeHudTemp("继续播放");
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void seekNativeVideoBy(int deltaMs) {
+        if (nativeVideoView == null) return;
+        try {
+            int dur = nativeVideoView.getDuration();
+            int cur = nativeVideoView.getCurrentPosition();
+            int next = Math.max(0, dur > 0 ? Math.min(dur, cur + deltaMs) : cur + deltaMs);
+            nativeVideoView.seekTo(next);
+            int sec = next / 1000;
+            showNativeHudTemp("跳转至 " + (sec / 60) + ":" + String.format(Locale.US, "%02d", sec % 60));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void closeNativeVideoPlayer() {
+        if (nativeOsdHideTask != null) {
+            mainHandler.removeCallbacks(nativeOsdHideTask);
+            nativeOsdHideTask = null;
+        }
+        if (nativeVideoView != null) {
+            try {
+                nativeVideoView.stopPlayback();
+            } catch (Exception ignored) {
+            }
+            nativeVideoView = null;
+        }
+        nativeVideoHud = null;
+        if (nativeVideoOverlay != null) {
+            try {
+                ViewGroup parent = (ViewGroup) nativeVideoOverlay.getParent();
+                if (parent != null) parent.removeView(nativeVideoOverlay);
+            } catch (Exception ignored) {
+            }
+            nativeVideoOverlay = null;
+            try {
+                WebView main = getBridge() != null ? getBridge().getWebView() : null;
+                if (main != null) {
+                    main.requestFocus();
+                    main.evaluateJavascript("window.__onLiteNativePlayerClose && window.__onLiteNativePlayerClose();", null);
+                }
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     public class LiteTTSink {
@@ -1550,6 +1745,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onStop() {
+        closeNativeVideoPlayer();
         try {
             getBridge().getWebView().clearCache(true);
             if (ttWebView != null) {
@@ -1563,6 +1759,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        closeNativeVideoPlayer();
         try {
             vlessProxy.shutdown();
             if (timeoutTask != null) mainHandler.removeCallbacks(timeoutTask);

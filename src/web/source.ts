@@ -114,8 +114,7 @@ async function request(
 let seq = 0;
 async function renderPage(site: Site, url: string, signal: AbortSignal | undefined, page: number, target?: string): Promise<Page> {
   check(signal);
-  if (!isNative) {
-    // Browser preview and the CLI have no Android renderer. Use only readable first-party responses.
+  const readViaHttp = async (): Promise<Page> => {
     const html = await request(site, url, signal);
     const cards = typeof DOMParser === "undefined" ? { videos: [], channels: [], users: [] } : readCards(site, new DOMParser().parseFromString(html, "text/html"));
     return {
@@ -123,6 +122,10 @@ async function renderPage(site: Site, url: string, signal: AbortSignal | undefin
       channels: cards.channels,
       users: mergeUsers(parseDesktopHtmlUsers(site, html), cards.users || []),
     };
+  };
+  if (!isNative) {
+    // Browser preview and the CLI have no Android renderer. Use only readable first-party responses.
+    return readViaHttp();
   }
   const key = `page-${++seq}`;
   const stop = () => { void pages.cancel({ key }).catch(() => {}); };
@@ -130,7 +133,12 @@ async function renderPage(site: Site, url: string, signal: AbortSignal | undefin
   try {
     const result = await pages.read({ key, url, page, target });
     check(signal);
-    return cleanSnapshot(site, result);
+    const cleaned = cleanSnapshot(site, result);
+    if (cleaned.videos.length || cleaned.users?.length) return cleaned;
+    return await readViaHttp().catch(() => cleaned);
+  } catch {
+    check(signal);
+    return readViaHttp();
   } finally { signal?.removeEventListener("abort", stop); }
 }
 
@@ -275,6 +283,12 @@ async function biliVideo(video: Video, signal: AbortSignal): Promise<Video | und
       }
     });
   } catch {
+    check(signal);
+    try {
+      const lowRes = JSON.parse(await request("bili", `${biliApi}/player/playurl?bvid=${info.id}&cid=${info.cid}&qn=32&fnver=0&fourk=0&fnval=1&platform=html5`, signal));
+      const sources = biliSources(lowRes);
+      if (sources.length) return { ...info, sources };
+    } catch { /* fall through */ }
     check(signal);
     return fetchFormat("fnval=16");
   }

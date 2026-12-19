@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Tv } from "lucide-react";
 import {
   ArrowLeft,
   Bookmark,
@@ -88,6 +89,42 @@ function toYTMini(v: YTVideo): YTMini {
     views: v.views,
     cat: v.cat,
   };
+}
+
+function safePlay(el: HTMLMediaElement | null | undefined, onFail?: () => void) {
+  if (!el) return;
+  try {
+    const res = el.play() as unknown;
+    if (res && typeof (res as Promise<void>).catch === "function") {
+      (res as Promise<void>).catch(() => {
+        onFail?.();
+      });
+    }
+  } catch {
+    onFail?.();
+  }
+}
+
+function canNativeVideo(): boolean {
+  return typeof window !== "undefined" && typeof (window as any).LiteTTBridge?.playNativeVideo === "function";
+}
+
+function isLegacyTvWebView(): boolean {
+  return typeof document !== "undefined" && document.documentElement.classList.contains("tv-legacy");
+}
+
+function launchNativeVideo(streamUrl: string, title: string): boolean {
+  if (!streamUrl || !streamUrl.startsWith("http://127.0.0.1:")) return false;
+  try {
+    const bridge = (window as any).LiteTTBridge;
+    if (typeof bridge?.playNativeVideo === "function") {
+      bridge.playNativeVideo(streamUrl, title);
+      return true;
+    }
+  } catch {
+    /* ignore */
+  }
+  return false;
 }
 
 function TvSeekBar({
@@ -225,10 +262,12 @@ export function TvYtPlayer({
   useEffect(() => {
     if (osd || speedOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); seekBy(-10); }
-      else if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); seekBy(10); }
-      else if (e.key === "Enter" || e.keyCode === 23) { e.preventDefault(); e.stopPropagation(); setPaused((v) => !v); setOsd(true); }
-      else if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); setOsd(true); }
+      const key = e.key || "";
+      const code = e.keyCode || (e as any).which || 0;
+      if (key === "ArrowLeft" || code === 37) { e.preventDefault(); e.stopPropagation(); seekBy(-10); }
+      else if (key === "ArrowRight" || code === 39) { e.preventDefault(); e.stopPropagation(); seekBy(10); }
+      else if (key === "Enter" || code === 13 || code === 23) { e.preventDefault(); e.stopPropagation(); setPaused((v) => !v); setOsd(true); }
+      else if (key === "ArrowUp" || key === "ArrowDown" || code === 38 || code === 40) { e.preventDefault(); e.stopPropagation(); setOsd(true); }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -433,6 +472,11 @@ export function TvBiliPlayer({
   const [rate, setRate] = useState(1);
   const [osd, setOsd] = useState(true);
   const [timeState, setTimeState] = useState({ cur: 0, dur: video.duration || 0, buf: 0 });
+  const nativeTriedRef = useRef(false);
+
+  useEffect(() => {
+    nativeTriedRef.current = false;
+  }, [video.id, attempt]);
 
   useEffect(() => {
     const cached = attempt === 0 ? getCachedWebVideo("bili", video.id) : undefined;
@@ -460,8 +504,12 @@ export function TvBiliPlayer({
   useResume(videoRef, `bili:${video.id}`, src);
 
   useEffect(() => {
-    if (videoRef.current) videoRef.current.playbackRate = rate;
-    if (audioRef.current) audioRef.current.playbackRate = rate;
+    try {
+      if (videoRef.current) videoRef.current.playbackRate = rate;
+      if (audioRef.current) audioRef.current.playbackRate = rate;
+    } catch {
+      /* older WebView may reject playbackRate before metadata */
+    }
   }, [rate, src]);
 
   useEffect(() => {
@@ -469,12 +517,22 @@ export function TvBiliPlayer({
     const a = audioRef.current;
     if (!v || !a || !audioSrc) return;
     const sync = () => {
-      if (Math.abs(a.currentTime - v.currentTime) > 0.4) a.currentTime = v.currentTime;
-      a.playbackRate = v.playbackRate;
-      a.volume = v.volume;
-      a.muted = v.muted;
+      try {
+        if (Math.abs(a.currentTime - v.currentTime) > 0.4) a.currentTime = v.currentTime;
+        a.playbackRate = v.playbackRate;
+        a.volume = v.volume;
+        a.muted = v.muted;
+      } catch {
+        /* ignore */
+      }
     };
-    const play = () => { sync(); void a.play().catch(() => { v.pause(); setError(true); }); };
+    const play = () => {
+      sync();
+      safePlay(a, () => {
+        v.pause();
+        setError(true);
+      });
+    };
     const pause = () => a.pause();
     const tick = () => { sync(); if (!v.paused && a.paused) play(); };
     v.addEventListener("play", play);
@@ -491,7 +549,7 @@ export function TvBiliPlayer({
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
-    if (v.paused) { void v.play().catch(() => {}); setPaused(false); }
+    if (v.paused) { safePlay(v); setPaused(false); }
     else { v.pause(); setPaused(true); }
   }, []);
 
@@ -532,10 +590,12 @@ export function TvBiliPlayer({
   useEffect(() => {
     if (osd) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); seekBy(-10); }
-      else if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); seekBy(10); }
-      else if (e.key === "Enter" || e.keyCode === 23) { e.preventDefault(); e.stopPropagation(); togglePlay(); setOsd(true); }
-      else if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); setOsd(true); }
+      const key = e.key || "";
+      const code = e.keyCode || (e as any).which || 0;
+      if (key === "ArrowLeft" || code === 37) { e.preventDefault(); e.stopPropagation(); seekBy(-10); }
+      else if (key === "ArrowRight" || code === 39) { e.preventDefault(); e.stopPropagation(); seekBy(10); }
+      else if (key === "Enter" || code === 13 || code === 23) { e.preventDefault(); e.stopPropagation(); togglePlay(); setOsd(true); }
+      else if (key === "ArrowUp" || key === "ArrowDown" || code === 38 || code === 40) { e.preventDefault(); e.stopPropagation(); setOsd(true); }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -546,7 +606,10 @@ export function TvBiliPlayer({
   const fail = () => {
     if (candidate + 1 < (detail?.sources?.length || 0)) setCandidate((n) => n + 1);
     else if (attempt === 0) setAttempt(1);
-    else setError(true);
+    else if (isLegacyTvWebView() && !audioSrc && src && !nativeTriedRef.current && launchNativeVideo(src, item.title || item.id)) {
+      nativeTriedRef.current = true;
+      setPaused(true);
+    } else setError(true);
   };
 
   return (
@@ -565,7 +628,7 @@ export function TvBiliPlayer({
           muted={muted}
           poster={item.cover}
           onCanPlay={(e) => {
-            if (!paused && e.currentTarget.paused) void e.currentTarget.play().catch(() => {});
+            if (!paused && e.currentTarget.paused) safePlay(e.currentTarget);
           }}
           onError={fail}
           onPlay={() => setPaused(false)}
@@ -575,6 +638,7 @@ export function TvBiliPlayer({
             const buf = v.buffered.length > 0 ? v.buffered.end(v.buffered.length - 1) : 0;
             setTimeState({ cur: v.currentTime, dur: v.duration || item.duration || 0, buf });
           }}
+          style={{ width: "100%", height: "100%" }}
           className="h-full w-full object-contain"
         />
       )}
@@ -593,11 +657,23 @@ export function TvBiliPlayer({
       {error && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-black/90 text-center">
           <p className="text-xl font-semibold">暂未获取到可播放的公开网页流</p>
-          <p className="text-sm text-white/60">可能受地区、登录校验或网络影响。</p>
+          <p className="text-sm text-white/60">可能受地区、登录校验或旧版 WebView 解码限制影响。</p>
           <div className="flex gap-4">
             <button data-tv-autofocus="" onClick={() => setAttempt((n) => n + 1)} className="rounded-2xl bg-white/20 px-6 py-3 text-base font-medium">
               重新取流
             </button>
+            {src && !audioSrc && canNativeVideo() && (
+              <button
+                onClick={() => {
+                  videoRef.current?.pause();
+                  setPaused(true);
+                  launchNativeVideo(src, item.title || item.id);
+                }}
+                className="rounded-2xl bg-pink-500 px-6 py-3 text-base font-medium"
+              >
+                原生硬解播放
+              </button>
+            )}
             <button onClick={() => openExternal(videoUrl("bili", video.id))} className="rounded-2xl bg-sky-500/80 px-6 py-3 text-base font-medium">
               打开原网页
             </button>
@@ -676,6 +752,18 @@ export function TvBiliPlayer({
               <button onClick={() => setAttempt((n) => n + 1)} className="flex items-center gap-2 rounded-2xl bg-white/15 px-4 py-3 text-base">
                 <RefreshCw className="h-5 w-5" /> 换源重载
               </button>
+              {src && !audioSrc && canNativeVideo() && (
+                <button
+                  onClick={() => {
+                    videoRef.current?.pause();
+                    setPaused(true);
+                    launchNativeVideo(src, item.title || item.id);
+                  }}
+                  className="flex items-center gap-2 rounded-2xl bg-white/15 px-4 py-3 text-base"
+                >
+                  <Tv className="h-5 w-5" /> 原生播放
+                </button>
+              )}
               <button onClick={() => openExternal(videoUrl("bili", video.id))} className="flex items-center gap-2 rounded-2xl bg-white/10 px-4 py-3 text-base text-white/80">
                 <ExternalLink className="h-5 w-5" /> 原网页
               </button>
@@ -811,10 +899,19 @@ export function TvShortPlayer({
   }, [current, ttItem, webItem, srcIdx, reloadNonce]);
 
   useResume(videoRef, current ? `${current.site}:${current.video.id}` : "tt:none", streamUrl);
+  const nativeShortTriedRef = useRef(false);
 
   useEffect(() => {
-    const v = videoRef.current;
-    if (v) v.playbackRate = speed;
+    nativeShortTriedRef.current = false;
+  }, [idx, reloadNonce]);
+
+  useEffect(() => {
+    try {
+      const v = videoRef.current;
+      if (v) v.playbackRate = speed;
+    } catch {
+      /* older WebView may reject playbackRate before metadata */
+    }
   }, [speed, streamUrl]);
 
   useEffect(() => {
@@ -838,7 +935,7 @@ export function TvShortPlayer({
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
-    if (v.paused) { void v.play().catch(() => {}); setPaused(false); }
+    if (v.paused) { safePlay(v); setPaused(false); }
     else { v.pause(); setPaused(true); }
   }, []);
 
@@ -869,11 +966,13 @@ export function TvShortPlayer({
   useEffect(() => {
     if (osd || speedOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); stepVideo(1); }
-      else if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); stepVideo(-1); }
-      else if (e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); seekBy(-8); }
-      else if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); seekBy(8); }
-      else if (e.key === "Enter" || e.keyCode === 23) { e.preventDefault(); e.stopPropagation(); togglePlay(); setOsd(true); }
+      const key = e.key || "";
+      const code = e.keyCode || (e as any).which || 0;
+      if (key === "ArrowDown" || code === 40) { e.preventDefault(); e.stopPropagation(); stepVideo(1); }
+      else if (key === "ArrowUp" || code === 38) { e.preventDefault(); e.stopPropagation(); stepVideo(-1); }
+      else if (key === "ArrowLeft" || code === 37) { e.preventDefault(); e.stopPropagation(); seekBy(-8); }
+      else if (key === "ArrowRight" || code === 39) { e.preventDefault(); e.stopPropagation(); seekBy(8); }
+      else if (key === "Enter" || code === 13 || code === 23) { e.preventDefault(); e.stopPropagation(); togglePlay(); setOsd(true); }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -969,7 +1068,7 @@ export function TvShortPlayer({
             playsInline
             muted={muted}
             onCanPlay={(e) => {
-              if (!paused && e.currentTarget.paused) void e.currentTarget.play().catch(() => {});
+              if (!paused && e.currentTarget.paused) safePlay(e.currentTarget);
             }}
             onPlay={() => setPaused(false)}
             onPause={() => setPaused(true)}
@@ -984,23 +1083,30 @@ export function TvShortPlayer({
                   setSrcIdx((n) => n + 1);
                 } else if (reloadNonce === 0) {
                   setReloadNonce(1);
+                } else if (isLegacyTvWebView() && streamUrl && !nativeShortTriedRef.current && launchNativeVideo(streamUrl, title || current.video.id)) {
+                  nativeShortTriedRef.current = true;
+                  setPaused(true);
                 } else {
                   setStreamError(true);
                 }
               } else {
                 if (reloadNonce === 0) {
                   setReloadNonce(1);
+                } else if (isLegacyTvWebView() && streamUrl && !nativeShortTriedRef.current && launchNativeVideo(streamUrl, title || current.video.id)) {
+                  nativeShortTriedRef.current = true;
+                  setPaused(true);
                 } else if (!embedFallback) {
                   setEmbedFallback(true);
                 }
               }
             }}
-            className="h-full max-h-screen max-w-full bg-black object-contain shadow-2xl"
+            style={{ width: "100%", height: "100%" }}
+            className="h-full max-h-screen max-w-full bg-black object-contain"
           />
         ) : streamError ? (
           <div className="flex flex-col items-center gap-4 text-center text-white">
             <p className="text-xl font-semibold">暂未获取到可播放的公开视频流</p>
-            <p className="text-sm text-white/60">可按重载或切换下一条视频重试</p>
+            <p className="text-sm text-white/60">可按重载、使用原生硬解播放或切换下一条重试</p>
             <div className="flex gap-3">
               <button
                 data-tv-autofocus=""
@@ -1009,6 +1115,18 @@ export function TvShortPlayer({
               >
                 重试解析
               </button>
+              {streamUrl && canNativeVideo() && (
+                <button
+                  onClick={() => {
+                    videoRef.current?.pause();
+                    setPaused(true);
+                    launchNativeVideo(streamUrl, title || current.video.id);
+                  }}
+                  className="rounded-2xl bg-cyan-500 px-5 py-3 text-base font-medium"
+                >
+                  原生硬解播放
+                </button>
+              )}
               {idx < entries.length - 1 && (
                 <button
                   onClick={() => stepVideo(1)}
@@ -1143,6 +1261,18 @@ export function TvShortPlayer({
               >
                 <RefreshCw className="h-5 w-5" /> 重载流
               </button>
+              {streamUrl && canNativeVideo() && (
+                <button
+                  onClick={() => {
+                    videoRef.current?.pause();
+                    setPaused(true);
+                    launchNativeVideo(streamUrl, title || current.video.id);
+                  }}
+                  className="flex items-center gap-2 rounded-2xl bg-white/15 px-4 py-3 text-base"
+                >
+                  <Tv className="h-5 w-5" /> 原生播放
+                </button>
+              )}
               <button
                 onClick={onNotInterested}
                 className="flex items-center gap-2 rounded-2xl bg-white/10 px-4 py-3 text-base text-white/80"

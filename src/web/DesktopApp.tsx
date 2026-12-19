@@ -47,7 +47,18 @@ function Watch({ video, onClose }: { video: Video; onClose: () => void }) {
       a.volume = v.volume;
       a.muted = v.muted;
     };
-    const play = () => { sync(); void a.play().catch(() => { v.pause(); setError(true); }); };
+    const play = () => {
+      sync();
+      try {
+        const pr = a.play() as unknown;
+        if (pr && typeof (pr as Promise<void>).catch === "function") {
+          (pr as Promise<void>).catch(() => { v.pause(); setError(true); });
+        }
+      } catch {
+        v.pause();
+        setError(true);
+      }
+    };
     const pause = () => a.pause();
     const tick = () => { sync(); if (!v.paused && a.paused) play(); };
     v.addEventListener("play", play);

@@ -188,18 +188,23 @@ assert.equal(qr.modules[qr.size - 1][0], true);
 // Android 6.0 TV CSS & JS compatibility pipeline tests
 const { transformCssForAndroid6, transformJsForAndroid6 } = await import("../scripts/android6-compat");
 const compatCss = transformCssForAndroid6(`
-  :root { --color-rose-500: oklch(0.645 0.246 16.439); }
+  :root { --spacing: 0.25rem; --color-rose-500: oklch(0.645 0.246 16.439); }
   @property --tw-scale { syntax: "*"; inherits: false; }
+  @supports (color: lab(0% 0 0)) { .b { color: oklab(0.7 0.1 0.1); } }
   @layer utilities {
-    .a { inset: 0; background-color: color-mix(in oklab, var(--color-rose-500) 20%, transparent); }
+    .a { inset: 0; padding: calc(var(--spacing) * 4); color: var(--color-rose-500); background-color: color-mix(in oklab, var(--color-rose-500) 20%, transparent); }
     :where(.space-y-2>:not(:last-child)) { margin-block-end: 8px; }
   }
 `);
 assert.equal(compatCss.includes("@layer"), false);
 assert.equal(compatCss.includes("@property"), false);
 assert.equal(compatCss.includes("oklch"), false);
+assert.equal(compatCss.includes("oklab"), false);
 assert.equal(compatCss.includes("color-mix"), false);
 assert.equal(compatCss.includes(":where("), false);
+assert.equal(compatCss.includes("var(--spacing)"), false);
+assert.equal(compatCss.includes("var(--color-rose-500)"), false);
+assert.ok(compatCss.includes("padding:1rem") || compatCss.includes("padding: 1rem"));
 assert.ok(compatCss.includes("top:0") && compatCss.includes("rgba("));
 
 const compatJs = await transformJsForAndroid6(`const f = async (x) => x?.a ?? 1; console.log(f());`);

@@ -115,7 +115,7 @@ body,
   animation: launch-away .85s ease both;
 }
 .launch-mark {
-  display: grid; place-items: center; width: 88px; height: 88px; border-radius: 26px;
+  display: flex; align-items: center; justify-content: center; width: 88px; height: 88px; border-radius: 26px;
   background: linear-gradient(135deg,#fb7185,#a855f7); border: 1px solid #ffffff55;
   box-shadow: 0 0 65px #e879f940, inset 0 1px 0 #ffffff66;
   animation: launch-in .5s cubic-bezier(.2,.8,.2,1) both;
@@ -143,6 +143,73 @@ body,
 }
 
 /* Android 6.0 (Chromium 44-66) TV fallbacks: aspect-ratio, flex/grid gap, and CSS Grid */
+.tv-legacy.tv-mode .aspect-video {
+  position: relative;
+  height: 0;
+  padding-bottom: 56.25%;
+  overflow: hidden;
+}
+.tv-legacy.tv-mode .aspect-\[9\/14\] {
+  position: relative;
+  height: 0;
+  padding-bottom: 155.55%;
+  overflow: hidden;
+}
+.tv-legacy.tv-mode .aspect-video > img,
+.tv-legacy.tv-mode .aspect-video > video,
+.tv-legacy.tv-mode .aspect-\[9\/14\] > img,
+.tv-legacy.tv-mode .aspect-\[9\/14\] > video {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+}
+.tv-legacy.tv-mode .aspect-\[9\/16\] {
+  height: 100%;
+  width: 56.25vh;
+}
+.tv-legacy.tv-mode .flex > * + * {
+  margin-left: 8px;
+}
+.tv-legacy.tv-mode .flex-col > * + * {
+  margin-left: 0;
+  margin-top: 8px;
+}
+.tv-legacy.tv-mode .flex-wrap > * {
+  margin: 4px;
+}
+.tv-legacy.tv-mode .grid {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-flex-wrap: wrap;
+  flex-wrap: wrap;
+  margin: -8px;
+}
+.tv-legacy.tv-mode .grid > * {
+  width: calc(25% - 16px);
+  margin: 8px;
+  box-sizing: border-box;
+}
+.tv-legacy.tv-mode .grid.xl\:grid-cols-5 > * {
+  width: calc(20% - 16px);
+}
+.tv-legacy.tv-mode .grid.grid-cols-2 > *:only-child {
+  width: calc(50% - 16px);
+}
+.tv-legacy.tv-mode .line-clamp-1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tv-legacy.tv-mode .line-clamp-2 {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  max-height: 2.8em;
+}
+
 @supports not (aspect-ratio: 16 / 9) {
   .tv-mode .aspect-video {
     height: 150px;

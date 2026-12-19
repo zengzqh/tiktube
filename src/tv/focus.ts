@@ -107,9 +107,13 @@ export function focusElement(el: HTMLElement | undefined | null) {
   if (!el) return;
   try {
     el.focus({ preventScroll: true });
+  } catch {
+    try { el.focus(); } catch { /* ignore */ }
+  }
+  try {
     el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
   } catch {
-    el.focus();
+    try { el.scrollIntoView(false); } catch { /* ignore */ }
   }
 }
 
@@ -150,12 +154,21 @@ export function useTvNavigation(enabled: boolean) {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName || "";
+      const key = e.key || "";
+      const code = e.keyCode || (e as any).which || 0;
       const isTextInput =
         (tag === "INPUT" && (target as HTMLInputElement).type !== "range" && (target as HTMLInputElement).type !== "button") ||
         tag === "TEXTAREA";
 
       // Back button on remote
-      if (e.key === "Escape" || e.key === "GoBack" || e.key === "BrowserBack" || (e.key === "Backspace" && !isTextInput)) {
+      if (
+        key === "Escape" ||
+        key === "GoBack" ||
+        key === "BrowserBack" ||
+        code === 27 ||
+        code === 4 ||
+        ((key === "Backspace" || code === 8) && !isTextInput)
+      ) {
         e.preventDefault();
         if (handleBackPress() === "exit") {
           try {
@@ -168,13 +181,13 @@ export function useTvNavigation(enabled: boolean) {
       }
 
       // Browser media keys fallback (for desktop/USB remotes)
-      if (e.key === "MediaPlayPause") { window.__onLiteTVKey?.("playPause"); e.preventDefault(); return; }
-      if (e.key === "MediaPlay") { window.__onLiteTVKey?.("play"); e.preventDefault(); return; }
-      if (e.key === "MediaPause") { window.__onLiteTVKey?.("pause"); e.preventDefault(); return; }
-      if (e.key === "ContextMenu" || (e.key.toLowerCase() === "m" && !isTextInput)) { window.__onLiteTVKey?.("menu"); e.preventDefault(); return; }
+      if (key === "MediaPlayPause" || code === 179) { window.__onLiteTVKey?.("playPause"); e.preventDefault(); return; }
+      if (key === "MediaPlay" || code === 126) { window.__onLiteTVKey?.("play"); e.preventDefault(); return; }
+      if (key === "MediaPause" || code === 127) { window.__onLiteTVKey?.("pause"); e.preventDefault(); return; }
+      if (key === "ContextMenu" || code === 82 || (key.toLowerCase() === "m" && !isTextInput)) { window.__onLiteTVKey?.("menu"); e.preventDefault(); return; }
 
       // D-pad Center / OK
-      if (e.keyCode === 23 || e.key === "DPadCenter" || e.key === "Select") {
+      if (code === 23 || key === "DPadCenter" || key === "Select") {
         const active = document.activeElement as HTMLElement | null;
         if (active && active !== document.body) {
           e.preventDefault();
@@ -182,7 +195,7 @@ export function useTvNavigation(enabled: boolean) {
         }
         return;
       }
-      if (e.key === "Enter" && !isTextInput) {
+      if ((key === "Enter" || code === 13) && !isTextInput) {
         const active = document.activeElement as HTMLElement | null;
         if (active && active !== document.body && active.tagName !== "BUTTON" && active.tagName !== "A" && active.tagName !== "INPUT") {
           e.preventDefault();
@@ -197,7 +210,13 @@ export function useTvNavigation(enabled: boolean) {
         ArrowLeft: "left",
         ArrowRight: "right",
       };
-      const dir = dirMap[e.key];
+      const codeDirMap: Record<number, TvDirection> = {
+        38: "up",
+        40: "down",
+        37: "left",
+        39: "right",
+      };
+      const dir = dirMap[key] || codeDirMap[code];
       if (!dir) return;
 
       // Range sliders use Left/Right to scrub value

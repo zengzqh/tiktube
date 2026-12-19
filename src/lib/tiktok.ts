@@ -220,6 +220,7 @@ let currentSession: TTSession | null = null;
 let sessionInflight: Promise<TTSession> | null = null;
 let httpApiFailStreak = 0;
 let httpApiCircuitUntil = 0;
+let ttBridgeHealthy = false;
 let warmedOnce = false;
 
 onClearMemoryCache(() => {
@@ -227,6 +228,7 @@ onClearMemoryCache(() => {
   sessionInflight = null;
   httpApiFailStreak = 0;
   httpApiCircuitUntil = 0;
+  ttBridgeHealthy = false;
   warmedOnce = false;
   creatorCache.clear();
   creatorInflight.clear();
@@ -453,8 +455,8 @@ async function ttHttpSignedGet(
     return data;
   } catch (e) {
     httpApiFailStreak++;
-    if (httpApiFailStreak >= 2 && hasNativeTTBridge()) {
-      // 在 Android 内若有原生预热 WebView，连续被风控时开启 3 分钟熔断跳过无效纯 HTTP 等待
+    if (httpApiFailStreak >= 2 && hasNativeTTBridge() && ttBridgeHealthy) {
+      // 在 Android 内仅当离屏 WebView 已确认可用时，连续被风控才短暂熔断纯 HTTP 等待
       httpApiCircuitUntil = Date.now() + 3 * 60 * 1000;
     }
     throw e;
@@ -485,7 +487,9 @@ async function ttBridgeDirectGet(
   if (!raw) throw new Error("empty bridge json");
   const outer = JSON.parse(raw);
   if (outer?.kind === "api" && typeof outer.body === "string") {
-    return parseValidApiEnvelope(outer.body);
+    const parsed = parseValidApiEnvelope(outer.body);
+    ttBridgeHealthy = true;
+    return parsed;
   }
   throw new Error("invalid bridge payload");
 }
